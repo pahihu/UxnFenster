@@ -1,0 +1,1763 @@
+( 54K . Noodle
+| Hey now, Hey now, Don't dream it's over )
+
+|00 @System/vector $2 &expansion $2 &wst $1 &rst $1 &metadata $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console/vector $2 &read $5 &type $1 &write $1 &error $1
+|20 @Screen/vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller/vector $2 &button $1 &key $1
+|90 @Mouse/vector $2 &x $2 &y $2 &state $4 &scrollx $2 &scrolly
+|a0 @File/vector $2 &success $1 &success-lb $1 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|0050 @Varvara/version
+
+|000
+
+	@filestate/changed $1
+	@brush/tool $1 &size $1 &oper $2 &mode $1 &patt $1 &patt-fn $2
+	@pointer/x0 $2 &y0 $2 &x1 $2 &y1 $2 &drag $1
+	@guide/x $2 &y $2 &x2 $2 &y2 $2
+	@panel/rect &x $2 &y $2 &x2 $2 &y2 $2
+	@canvas/rect &x $2 &y $2 &x2 $2 &y2 $2 &size &w $1 &h $1
+	@window/cols $1 &rows $1
+	@filepath/buf $40
+	@zoom/active $1 &x $2 &y $2
+
+|100
+
+@on-reset ( -> )
+	( | meta )
+	;meta #06 DEO2
+	( | theme )
+	theme/<load>
+	( | size thinkpad )
+	#02a8 .Screen/width DEO2
+	#0180 .Screen/height DEO2
+	.Screen/width DEI2 #03 SFT2 .window/cols STZ
+	NIP .Screen/height DEI2 #03 SFT2 .window/rows STZ
+	NIP
+	( | default brush )
+	#0000 DUP2 panel/<set-position>
+	#04 brush/<set-size>
+	#00 brush/<set-patt>
+	( | initial position )
+	canvas/<maximize>
+	panel/<draw>
+	( | begin. )
+	filepath/<init>
+	menu/<draw-bg>
+	menu/<draw>
+	filestate/<unchange>
+	canvas/<draw-size>
+	<untrap>
+	BRK
+
+@meta 00 "Noodle 0a
+	( ) "A 20 "Drawing 20 "Program 0a
+	( ) "By 20 "Hundred 20 "Rabbits 0a
+	( ) "1 20 "Oct 20 "2026 00
+	( . ) 02
+	( - ) 56 =Varvara/version
+	( - ) 83 =appicon
+
+(
+@|vectors )
+
+@<untrap> ( -- )
+	filepath/<draw>
+	[ LIT2 00 -Mouse/state ] DEO
+	;on-button .Controller/vector DEO2
+	;on-mouse .Mouse/vector DEO2
+	JMP2r
+
+@on-mouse ( -> )
+	.Mouse/y DEI2 #0010 LTH2 ?menu/<trap>
+	( | test area )
+	.Mouse/x DEI2 .Mouse/y DEI2
+	( | handlers )
+	OVR2 OVR2 .panel/rect within-rect ?panel/<capture>
+	.zoom/active LDZ ?zoom/<capture>
+	OVR2 OVR2 .canvas/rect within-rect ?canvas/<capture>
+	POP2 POP2
+	( | Continue .. )
+	cursor/<update>
+	( | when drag&release )
+	[ LIT2 00 -pointer/drag ] LDZ EQU ?{
+		.Mouse/state DEI ?{
+			[ LIT2 00 -pointer/drag ] STZ
+			BRK } }
+	( | route touch )
+	.Mouse/x DEI2 .Mouse/y DEI2 [ LIT2 00 -pointer/drag ] LDZ NEQ [ LIT2 00 -Mouse/state ] DEI NEQ AND ?on-drag
+	POP2 POP2 BRK
+
+@on-drag ( x* y* -> )
+	[ LIT2 08 -pointer/drag ] LDZ ADD LDZ2 JMP2
+
+@on-mouse-release ( x* y* -> )
+	cursor/<clear>
+	POP2 POP2 ;on-mouse .Mouse/vector DEO2
+	BRK
+
+@on-button ( -> )
+	.Controller/button DEI2 find-modkey ORAk #00 EQU ?{ DUP2 JSR2 }
+	POP2 BRK
+
+(
+@|Filepath )
+
+@filepath/on-console ( -> )
+	[ LIT2 04 -Console/type ] DEI NEQ ?{ /<open>
+		BRK }
+	.Console/read DEI /<push>
+	BRK
+
+@filepath/<init> ( -- )
+	.Console/type DEI ?{ canvas/<maximize> !/<new> }
+	;&on-console .Console/vector DEO2
+	JMP2r
+
+@filepath/<new> ( -- )
+	/<draw>
+	;&untitled-txt /<set>
+	canvas/<clear>
+	.canvas/size LDZ2 /<put-size>
+	/<draw>
+	filestate/<unchange>
+	canvas/<draw> !panel/<draw>
+
+	&untitled-txt "untitled00x00.icn $1
+
+@filepath/<open> ( -- )
+	canvas/<clear>
+	filestate/<unchange>
+	/<load>
+	/get-size !canvas/<set-size>
+
+@filepath/<load> ( -- )
+	/is-tga ?tga/<load>
+	;&buf .File/name DEO2
+	#fff0 ;canvas/buf SUB2 .File/length DEO2
+	;canvas/buf .File/read DEO2
+	JMP2r
+
+@filepath/<save> ( -- )
+	;&buf .File/name DEO2
+	canvas/get-length .File/length DEO2
+	;canvas/buf .File/write DEO2 !filestate/<unchange>
+
+@filepath/<draw> ( -- )
+	#0100 .Screen/x DEO2
+	#0004 .Screen/y DEO2
+	[ LIT2 01 -Screen/auto ] DEO
+	#09 font/<set-color>
+	LIT "~ font/<draw-chr>
+	LIT 20 font/<draw-chr>
+	;&buf font/draw-str POP2 JMP2r
+
+@filepath/is-tga ( -- )
+	[ LIT2 00 _&ptr ] LDR #0004 SUB2 LDA2k [ LIT2 ".t ] NEQ2 ?{
+		INC2 INC2 LDA2k [ LIT2 "ga ] NEQ2 ?{ POP2 #01 JMP2r } }
+	POP2 #00 JMP2r
+
+@filepath/<set> ( str* -- )
+	[ LIT2 -&buf _&ptr ] STR
+	( >> )
+
+@filepath/<push-str> ( str* -- )
+	&>w
+		LDAk DUP ?{ POP POP2 JMP2r }
+		/<push>
+		INC2 !/>w
+
+@filepath/<pop-ext> ( -- )
+	,&ptr LDR #04 SUB ,&ptr STR
+	JMP2r
+
+@filepath/<push> ( c -- )
+	[ LIT2 00 &ptr -&buf ] INCk ,&ptr STR
+	STZ2
+	JMP2r
+
+@filepath/<put-size> ( w h -- )
+	[ LIT2 "x _&ptr ] LDR #07 SUB LDZ NEQ ?{
+		( h ) hex/chr2 ,&ptr LDR #06 SUB STZ2
+		( w ) hex/chr2 ,&ptr LDR #09 SUB STZ2
+		JMP2r }
+	POP2 JMP2r
+
+@filepath/get-size ( -- w h )
+	[ LIT2 "x _&ptr ] LDR #07 SUB LDZ NEQ ?{
+		( w ) ,&ptr LDR #09 SUB LDZ2 chr2/byte
+		( h ) ,&ptr LDR #06 SUB LDZ2 !chr2/byte }
+	#2020 JMP2r
+
+@filestate/<unchange> ( -- )
+	[ LIT2 0f -&changed ] STZ !/<draw>
+
+@filestate/<change> ( -- )
+	[ LIT2 00 -&changed ] STZ
+	( >> )
+
+@filestate/<draw> ( -- )
+	[ LIT2 01 -Screen/auto ] DEO
+	#0006 .Screen/x DEO2
+	#0004 .Screen/y DEO2
+	;state-icn .Screen/addr DEO2
+	.&changed LDZ .Screen/sprite DEO
+	JMP2r
+
+(
+@|Panel )
+
+@panel/<capture> ( x* y* -> )
+	cursor/<clear>
+	;&on-mouse .Mouse/vector DEO2
+	POP2 POP2 BRK
+
+@panel/on-mouse ( -> )
+	cursor/<update>
+	.Mouse/x DEI2 .Mouse/y DEI2
+	( | handlers )
+	OVR2 OVR2 .&rect within-rect ?{ !on-mouse-release }
+	.Mouse/state DEI ?{ POP2 POP2 BRK }
+	.&y LDZ2 INC2 INC2 INC2 SUB2 #000a DIV2 STH
+	POP .&x LDZ2 SUB2 #000a DIV2 NIP STHr
+	( | within x )
+	OVR #02 LTH ?{ POP2 BRK }
+	( | within y )
+	DUP #03 EQU ?/start-drag
+	DUP #08 EQU ?/start-drag
+	( | release when not drag )
+	[ LIT2 00 -Mouse/state ] DEO
+	DUP #03 LTH ?/tool
+	DUP #03 GTH OVR #08 LTH AND ?/patt
+	DUP #07 GTH OVR #0d LTH AND ?/size
+	POP2 BRK
+	&tool DUP ADD ADD brush/<set-tool>
+	BRK
+	&patt #04 SUB DUP ADD ADD brush/<set-patt>
+	BRK
+	&size #09 SUB DUP ADD ADD brush/<set-size>
+	BRK
+
+@panel/on-drag ( -> )
+	.Mouse/state DEI ?{
+		( | release )
+		;&on-mouse .Mouse/vector DEO2
+		/<clear-shadow>
+		/<draw>
+		BRK }
+	( | drag )
+	/<clear-shadow>
+	( x ) .Mouse/x DEI2 [ LIT2 &offx $2 ] SUB2
+	( y ) .Mouse/y DEI2 [ LIT2 &offy $2 ] SUB2 /<set-position>
+	/<draw-shadow>
+	BRK
+
+@panel/start-drag ( x y -> )
+	POP2 cursor/<clear>
+	/<clear>
+	canvas/<draw-bg>
+	canvas/<draw>
+	.Mouse/x DEI2 .&x LDZ2 SUB2 ,&offx STR2
+	.Mouse/y DEI2 .&y LDZ2 SUB2 ,&offy STR2
+	;&on-drag .Mouse/vector DEO2
+	BRK
+
+@panel/<set-position> ( x* y* -- )
+	DUP2 #8000 GTH2 ?/invalid
+	OVR2 #8000 GTH2 ?/invalid
+	( miny ) #0010 GTH2k [ JMP SWP2 POP2 ]
+	( maxy ) .Screen/height DEI2 #008c SUB2 LTH2k [ JMP SWP2 POP2 ] DUP2 .&y STZ2
+	#0088 ADD2 .&y2 STZ2
+	( minx ) #0004 GTH2k [ JMP SWP2 POP2 ]
+	( maxx ) .Screen/width DEI2 #001c SUB2 LTH2k [ JMP SWP2 POP2 ] DUP2 .&x STZ2
+	#0018 ADD2 .&x2 STZ2
+	JMP2r
+
+	&invalid ( x* y* -- )
+	POP2 POP2 JMP2r
+
+@panel/<clear-shadow> ( -- )
+	.&x LDZ2 .Screen/x DEO2
+	.&y LDZ2 .Screen/y DEO2
+	#ef22 ;fill-icn [ LIT2 40 -Screen/sprite ] !<draw-times>
+
+@panel/<draw-shadow> ( -- )
+	.&x LDZ2 .Screen/x DEO2
+	.&y LDZ2 .Screen/y DEO2
+	#ef22 ;fill-icn [ LIT2 42 -Screen/sprite ] !<draw-times>
+
+@panel/<clear> ( -- )
+	.&x LDZ2 .Screen/x DEO2
+	.&y LDZ2 .Screen/y DEO2
+	#ef22 ;fill-icn [ LIT2 00 -Screen/sprite ] !<draw-times>
+
+@panel/<draw> ( -- )
+	/<clear>
+	/<draw-toolpane>
+	.&x LDZ2 INC2 .&x2 LDZ2 .&y LDZ2 #0026 ADD2 #02 /<draw-dash>
+	/<draw-pattpane>
+	.&x LDZ2 INC2 .&x2 LDZ2 .&y LDZ2 #0058 ADD2 #02 /<draw-dash> !/<draw-sizepane>
+
+@panel/<draw-toolpane> ( -- )
+	;tool-icns .Screen/addr DEO2
+	[ LIT2 06 -brush/tool ] LDZ .&x LDZ2 #0004 ADD2 .&y LDZ2 #0005 ADD2 !/<draw-icons>
+
+@panel/<draw-pattpane> ( -- )
+	;patt-icns .Screen/addr DEO2
+	[ LIT2 08 -brush/patt ] LDZ .&x LDZ2 #0004 ADD2 .&y LDZ2 #002d ADD2 !/<draw-icons>
+
+@panel/<draw-sizepane> ( -- )
+	[ LIT2 00 -brush/mode ] LDZ #60 SFT ;size-icns ADD2 .Screen/addr DEO2
+	[ LIT2 08 -brush/size ] LDZ .&x LDZ2 #0004 ADD2 .&y LDZ2 #005f ADD2 !/<draw-icons>
+
+@panel/<draw-dash> ( x0* x1* y* color -- )
+	STH
+	[ LITr -Screen/pixel ] .Screen/y DEO2
+	SWP2
+	&>ld
+		DUP2 .Screen/x DEO2
+		DEOkr
+		INC2 INC2 GTH2k ?/>ld
+	POP2 POP2 POP2r JMP2r
+
+@panel/<draw-icons> ( length selection x* y* -- )
+	[ LIT2 04 -Screen/auto ] DEO
+	,&anchor-y STR2
+	,&anchor-x STR2
+	STH
+	#00
+	&>l
+		#00 OVR #01 AND #09 MUL [ LIT2 &anchor-x $2 ] ADD2 .Screen/x DEO2
+		#00 OVR #01 SFT #0a MUL [ LIT2 &anchor-y $2 ] ADD2 .Screen/y DEO2
+		DUP STHkr EQU INC .Screen/sprite DEO
+		INC GTHk ?/>l
+	POP2 POPr JMP2r
+
+(
+@|Canvas )
+
+%abs2 ( a* -- res* ) {
+	DUP2k #1f SFT2 MUL2 SUB2 }
+
+%lts2 ( a* b* -- f ) {
+	SUB2 POP #07 SFT }
+
+%gts2 ( a* b* -- f ) {
+	SWP2 lts2 }
+
+%gts2k ( a* b* -- f ) {
+	SWP2k SUB2 POP #07 SFT }
+
+%canvas/offset-pos ( x* y* -- x* y* ) {
+	.canvas/y LDZ2 ADD2 SWP2 .canvas/x LDZ2 ADD2 SWP2 }
+
+%<draw-lb> ( -- ) {
+	.Screen/y DEI2k #0008 ADD2 ROT DEO2 }
+
+@canvas/<capture> ( x* y* -> )
+	cursor/<clear>
+	;&on-mouse .Mouse/vector DEO2
+	POP2 POP2 BRK
+
+@canvas/on-mouse ( -> )
+	cursor/<update>
+	.Mouse/x DEI2 .Mouse/y DEI2
+	( | handlers )
+	OVR2 OVR2 .panel/rect within-rect ?on-mouse-release
+	OVR2 OVR2 .&rect within-rect ?{ !on-mouse-release }
+	.&y LDZ2 SUB2 SWP2 .&x LDZ2 SUB2 SWP2 brush/get-tool JMP2
+
+@canvas/<maximize> ( -- )
+	.window/cols LDZ .window/rows LDZ #02 SUB !/<set-size>
+
+@canvas/<draw-bg> ( -- )
+	.&x LDZ2 #0000 NEQ2 .&y LDZ2 #0010 NEQ2 ORA ?{ JMP2r }
+	( | is not covered )
+	#0010 .Screen/y DEO2
+	[ LIT2 01 -Screen/auto ] DEO
+	#0000 [ LIT2 00 -window/cols ] LDZ SUB [ LIT2 00 -window/rows ] LDZ SUB ;hash-icn [ LIT2 08 -Screen/sprite ] !<draw-rect>
+
+@canvas/<set-size> ( w h -- )
+	( max x ) SWP .window/cols LDZ LTHk [ JMP SWP ] POP
+	( min x ) #02 GTHk [ JMP SWP ] POP SWP
+	( max y ) .window/rows LDZ #02 SUB LTHk [ JMP SWP ] POP
+	( min y ) #02 GTHk [ JMP SWP ] POP
+	( change name ) DUP2 filepath/<put-size>
+	filepath/<draw>
+	DUP2 .&size LDZ2 EQU2 ?{
+		DUP .&h STZ
+		OVR .&w STZ
+		zoom/<center> }
+	/<center>
+	POP2 /<draw-size>
+	/<draw-bg>
+	/<draw> !panel/<draw>
+
+@canvas/<mod-x> ( offset* -- )
+	.&x LDZ2 ADD2
+	( >> )
+
+@canvas/<set-x> ( x* -- )
+	DUP2 #8000 LTH2 ?{ POP2 JMP2r }
+	DUP2 .&x STZ2
+	[ LIT2 00 -&w ] LDZ #20 SFT2 ADD2 .&x2 STZ2
+	/<draw-bg>
+	/<draw> !panel/<draw>
+
+@canvas/<mod-y> ( offset* -- )
+	.&y LDZ2 ADD2
+	( >> )
+
+@canvas/<set-y> ( x* -- )
+	DUP2 #0010 SUB2 #8000 LTH2 ?{ POP2 JMP2r }
+	DUP2 .&y STZ2
+	[ LIT2 00 -&h ] LDZ #20 SFT2 ADD2 .&y2 STZ2
+	/<draw-bg>
+	/<draw> !panel/<draw>
+
+@canvas/<center> ( -- )
+	.Screen/width DEI2 #01 SFT2 [ LIT2 00 -&w ] LDZ STH2k #20 SFT2 SUB2 DUP2 STH2r #30 SFT2 ADD2 .&x2 STZ2
+	.&x STZ2
+	.Screen/height DEI2 #01 SFT2 [ LIT2 00 -&h ] LDZ STH2k #20 SFT2 SUB2 #0008 ADD2 DUP2 STH2r #30 SFT2 ADD2 .&y2 STZ2
+	.&y STZ2
+	JMP2r
+
+@canvas/<draw-size> ( -- )
+	[ LIT2 01 -Screen/auto ] DEO
+	.Screen/width DEI2 #0030 SUB2 .Screen/x DEO2
+	#0004 .Screen/y DEO2
+	#08 font/<set-color>
+	.&size LDZ2 !font/<draw-size>
+
+@canvas/get-length ( -- length* )
+	[ LIT2 00 -&w ] LDZ [ LIT2 00 -&h ] LDZ MUL2 #30 SFT2 JMP2r
+
+@canvas/within ( x* y* -- x* y* flag )
+	( clamp ) DUP2 #03 SFT2 NIP .&h LDZ #01 SUB GTH ?{
+		( clamp ) OVR2 #03 SFT2 NIP .&w LDZ #01 SUB GTH ?{ #01 JMP2r } }
+	#00 JMP2r
+
+@canvas/get-row ( x* y* -- row* )
+	STH2k #03 SFT2 SWP2 #03 SFT2 SWP2 [ LIT2 00 -&w ] LDZ MUL2 ADD2 #30 SFT2 STH2r #0007 AND2 ADD2 ;&buf ADD2 JMP2r
+
+@canvas/get-row-icn ( x y -- row* )
+	#0000 ROT SWP2 SWP SWP2 [ LIT2 00 -&w ] LDZ MUL2 ADD2 #30 SFT2 ;&buf ADD2 JMP2r
+
+@canvas/<clear> ( -- )
+	;&buf /get-length !mem/<clr>
+
+@canvas/invert ( -- )
+	;&buf STH2k /get-length ADD2 STH2r
+	&>l
+		( load ) STH2k LDAk #ff EOR
+		( save ) STH2r STA
+		INC2 GTH2k ?/>l
+	POP2 POP2 /<draw> !panel/<draw>
+
+@canvas/get-pixel ( x* y* -- b )
+	/within ?{ POP2 POP2 #02 JMP2r }
+	OVR2 NIP #07 AND STH
+	/get-row LDA
+	( flag ) #07 STHr SUB SFT #01 AND JMP2r
+
+@canvas/<set-pixel> ( x* y* color -- )
+	?/add-pixel
+	!/remove-pixel
+
+@canvas/add-pixel ( x* y* -- )
+	/within ?{ POP2 POP2 JMP2r }
+	OVR2 OVR2 /<request>
+	OVR2 NIP #07 AND STH
+	/get-row LDAk
+	( mask ) #0107 STHr SUB #40 SFT SFT ORA
+	( save ) STH
+	STH2
+	STAr
+	JMP2r
+
+@canvas/remove-pixel ( x* y* -- )
+	/within ?{ POP2 POP2 JMP2r }
+	OVR2 OVR2 /<request>
+	OVR2 NIP #07 AND STH
+	/get-row LDAk
+	( mask ) #0107 STHr SUB #40 SFT SFT #ff EOR AND
+	( save ) STH
+	STH2
+	STAr
+	JMP2r
+
+@canvas/<magic-pixel> ( x* y* -- )
+	/within ?{ POP2 POP2 JMP2r }
+	OVR2 OVR2 /<request>
+	( u ) OVR2 OVR2 #0001 SUB2 /get-pixel STH
+	( r ) OVR2 INC2 OVR2 /get-pixel DUP ADD STH
+	( d ) OVR2 OVR2 INC2 /get-pixel #20 SFT STH
+	( l ) OVR2 #0001 SUB2 OVR2 /get-pixel #30 SFT STH
+	ORA2r ORAr STHr
+	( | handlers )
+	DUP #03 EQU ?/remove
+	DUP #06 EQU ?/remove
+	DUP #09 EQU ?/remove
+	DUP #0c EQU ?/remove
+	POP POP2 POP2 JMP2r
+	&remove POP !/remove-pixel
+
+@canvas/<draw> ( -- )
+	.&size LDZ2 ORA ?{ JMP2r }
+	.zoom/active LDZ ?zoom/<draw>
+	[ LIT2 05 -Screen/auto ] DEO
+	.&y LDZ2 .Screen/y DEO2
+	.&x LDZ2 [ LIT2 00 -&w ] LDZ SUB [ LIT2 00 -&h ] LDZ SUB ;&buf [ LIT2 01 -Screen/sprite ] !<draw-rect>
+
+@canvas/<draw-tile> ( x h -- )
+	.zoom/active LDZ ?zoom/<draw-tile>
+	DUP2 /get-row-icn .Screen/addr DEO2
+	#00 SWP #30 SFT2 .&y LDZ2 ADD2 .Screen/y DEO2
+	#00 SWP #30 SFT2 .&x LDZ2 ADD2 .Screen/x DEO2
+	[ LIT2 01 -Screen/sprite ] DEO
+	JMP2r
+
+@canvas/find ( xy* -- xy* t )
+	STH2
+	,&ptr LDR2 ;&stack EQU2k ?{
+		&>lf
+			LDA2k STH2kr NEQ2 ?{
+				POP2 POP2 STH2r #01 JMP2r }
+			INC2 INC2 GTH2k ?/>lf }
+	POP2 POP2 STH2r #00 JMP2r
+
+@canvas/<request> ( x* y* -- )
+	.zoom/active LDZ ?{
+		#03 SFT2 STH
+		POP #03 SFT2 NIP STHr /find ?{ DUP2 /<push> }
+		POP2 JMP2r }
+	.zoom/y LDZ2 SUB2 STH
+	POP .zoom/x LDZ2 SUB2 NIP STHr /find ?{ DUP2 /<push> }
+	POP2 JMP2r
+
+@canvas/<push> ( xy* -- )
+	[ LIT2 &ptr =&stack ] INC2k INC2
+	( | overflow )
+	DUP2 ;&cap LTH2 ?{
+		POP2 POP2 POP2 ;&on-frame-full .Screen/vector DEO2
+		JMP2r }
+	( | push )
+	,&ptr STR2
+	STA2
+	;&on-frame .Screen/vector DEO2
+	JMP2r
+
+@canvas/on-frame ( -> )
+	[ LIT2 01 -Screen/auto ] DEO
+	,&ptr LDR2 ;&stack
+	&>lo
+		LDA2k /<draw-tile>
+		INC2 INC2 GTH2k ?/>lo
+	POP2 POP2 panel/<draw>
+	;&stack ;&ptr STA2
+	#0000 .Screen/vector DEO2
+	BRK
+
+@canvas/on-frame-full ( -> )
+	/<draw>
+	panel/<draw>
+	;&stack ;&ptr STA2
+	#0000 .Screen/vector DEO2
+	BRK
+
+@canvas/drag-u ( -- )
+	( move ) ;&buf [ LIT2 00 -&w ] LDZ #30 SFT2 STH2k ADD2 ;&buf /get-length mem/<sfl>
+	( clear ) ;&buf /get-length STH2kr SUB2 ADD2 STH2r mem/<clr>
+	/<draw> !panel/<draw>
+
+@canvas/drag-d ( -- )
+	( move ) ;&buf ;&buf [ LIT2 00 -&w ] LDZ #30 SFT2 STH2k ADD2 /get-length mem/<sfr>
+	( clear ) ;&buf STH2r mem/<clr>
+	/<draw> !panel/<draw>
+
+@canvas/drag-l ( -- )
+	[ LIT2 00 -&w ] LDZ #30 SFT2 STH2
+	;&buf /get-length ADD2 ;&buf
+	&>ldl
+		( move ) DUP2 #0008 ADD2 OVR2 STH2kr #0008 SUB2 mem/<sfl>
+		( clear ) DUP2 STH2kr ADD2 #0008 SUB2 #0008 mem/<clr>
+		STH2kr ADD2 GTH2k ?/>ldl
+	POP2 POP2 POP2r /<draw> !panel/<draw>
+
+@canvas/drag-r ( -- )
+	[ LIT2 00 -&w ] LDZ #30 SFT2 STH2
+	;&buf /get-length ADD2 ;&buf
+	&>ldr
+		( move ) DUP2 OVR2 #0008 ADD2 STH2kr #0008 SUB2 mem/<sfr>
+		( clear ) DUP2 #0008 mem/<clr>
+		STH2kr ADD2 GTH2k ?/>ldr
+	POP2 POP2 POP2r /<draw> !panel/<draw>
+
+@canvas/crop-h ( -- )
+	.&size LDZ2 #01 SUB !/<set-size>
+
+@canvas/size-h ( -- )
+	.&size LDZ2 INC !/<set-size>
+
+@canvas/crop-w ( -- )
+	[ LIT2r =&buf ] ;&buf /get-length ADD2 ;&buf
+	&>lsl
+		DUP2 STH2r [ LIT2 00 -&w ] LDZ #01 SUB #30 SFT2 ADD2k STH2
+		mem/<sfl>
+		[ LIT2 00 -&w ] LDZ #30 SFT2 ADD2 GTH2k ?/>lsl
+	POP2 POP2 POP2r
+	( update ) .&size LDZ2 #0100 SUB2 !/<set-size>
+
+@canvas/size-w ( -- )
+	[ LIT2r =&buf ] ;&buf /get-length ADD2 ;&buf
+	&>lsr
+		DUP2 STH2r [ LIT2 00 -&w ] LDZ INC #30 SFT2 ADD2k STH2
+		mem/<sfr>
+		[ LIT2 00 -&w ] LDZ #30 SFT2 ADD2 GTH2k ?/>lsr
+	POP2 POP2 POP2r
+	( update ) .&size LDZ2 #0100 ADD2 !/<set-size>
+
+(
+@|Snarf )
+
+@snarf/copy ( -- )
+	;&path .File/name DEO2
+	canvas/get-length .File/length DEO2
+	;canvas/buf .File/write DEO2
+	JMP2r
+
+@snarf/paste ( -- )
+	;&path .File/name DEO2
+	canvas/get-length .File/length DEO2
+	;canvas/buf .File/read DEO2
+	canvas/<draw> !panel/<draw>
+
+@snarf/path ".snarf 00
+
+(
+@|Zoom )
+
+@zoom/<capture> ( x* y* -> )
+	cursor/<clear>
+	;&on-mouse .Mouse/vector DEO2
+	POP2 POP2 BRK
+
+@zoom/on-mouse ( -> )
+	cursor/<update>
+	.Mouse/x DEI2 .Mouse/y DEI2
+	( | handlers )
+	OVR2 OVR2 .panel/rect within-rect ?on-mouse-release
+	DUP2 #0011 LTH2 ?on-mouse-release
+	( y ) #0010 SUB2 #03 SFT2 .&y LDZ2 ADD2 SWP2
+	( x ) #03 SFT2 .&x LDZ2 ADD2 SWP2 brush/get-tool JMP2
+
+@zoom/<draw> ( -- )
+	#0000 .Screen/x DEO2
+	#0010 .Screen/y DEO2
+	[ LIT2 80 -Screen/pixel ] DEO
+	[ LIT2 01 -Screen/auto ] DEO
+	[ LIT2 00 -window/rows ] LDZ #0000
+	&>ver
+		DUP2 .&y LDZ2 ADD2 STH2
+		[ LIT2 00 -window/cols ] LDZ #0000
+		&>hor
+			DUP2 .&x LDZ2 ADD2 STH2kr /<draw-pixel>
+			INC2 GTH2k ?/>hor
+		POP2 POP2 POP2r #0000 .Screen/x DEO2
+		<draw-lb>
+		INC2 GTH2k ?/>ver
+	POP2 POP2 JMP2r
+
+@zoom/<draw-tile> ( x h -- )
+	STH
+	#00 STHkr #30 SFT2 #0010 ADD2 .Screen/y DEO2
+	#00 SWP DUP2 #30 SFT2 .Screen/x DEO2
+	.&x LDZ2 ADD2 #00 STHr .&y LDZ2 ADD2
+	( >> )
+
+@zoom/<draw-pixel> ( x* y* -- )
+	OVR2 OVR2 canvas/get-pixel DUP #02 EQU ?{
+		#00 SWP #30 SFT2 ;pixel-icns ADD2 .Screen/addr DEO2
+		[ LIT2 01 -Screen/sprite ] DEO
+		( | ver )
+		#07 AND ?{
+			.Screen/x DEI2k #0008 SUB2 ROT DEO2
+			;ver-icn .Screen/addr DEO2
+			[ LIT2 05 -Screen/sprite ] DEO }
+		POP
+		( | hor )
+		#07 AND ?{
+			.Screen/x DEI2k #0008 SUB2 ROT DEO2
+			;hor-icn .Screen/addr DEO2
+			[ LIT2 05 -Screen/sprite ] DEO }
+		POP JMP2r }
+	POP
+	( | handle borders )
+	DUP2 [ LIT2 00 -canvas/h ] LDZ #30 SFT2 NEQ2 ?{
+		OVR2 [ LIT2 00 -canvas/w ] LDZ #30 SFT2 GTH2 ?{
+			POP2
+			( | corner )
+			[ LIT2 00 -canvas/w ] LDZ #30 SFT2 NEQ2 ?{
+				;&border-corner .Screen/addr DEO2
+				[ LIT2 81 -Screen/sprite ] DEO
+				JMP2r }
+			;&border-bottom .Screen/addr DEO2
+			[ LIT2 81 -Screen/sprite ] DEO
+			JMP2r } }
+	OVR2 [ LIT2 00 -canvas/w ] LDZ #30 SFT2 NEQ2 ?{
+		DUP2 [ LIT2 00 -canvas/h ] LDZ #30 SFT2 GTH2 ?{
+			POP2 POP2 ;&border-right .Screen/addr DEO2
+			[ LIT2 81 -Screen/sprite ] DEO
+			JMP2r } }
+	POP2 POP2 ;hash2-icn .Screen/addr DEO2
+	[ LIT2 08 -Screen/sprite ] DEO
+	JMP2r
+
+@zoom/<toggle> ( -- )
+	.&active LDZ ?{
+		[ LIT2 01 -&active ] STZ
+		;&on-mouse .Mouse/vector DEO2
+		canvas/<draw-bg>
+		canvas/<draw> !panel/<draw> }
+	[ LIT2 00 -&active ] STZ
+	;on-mouse .Mouse/vector DEO2
+	canvas/<draw-bg>
+	canvas/<draw> !panel/<draw>
+
+@zoom/<center> ( -- )
+	#0000 .Screen/width DEI2 #04 SFT2 SUB2 [ LIT2 00 -canvas/w ] LDZ #31 SFT2 ADD2 .&x STZ2
+	#0000 .Screen/height DEI2 #04 SFT2 SUB2 [ LIT2 00 -canvas/h ] LDZ #31 SFT2 ADD2 .&y STZ2
+	JMP2r
+
+@zoom/move-u ( -- )
+	.&active LDZ ?{ #fffc !canvas/<mod-y> }
+	.&y LDZ2 #0001 SUB2 .&y STZ2
+	canvas/<draw> !panel/<draw>
+
+@zoom/move-d ( -- )
+	.&active LDZ ?{ #0004 !canvas/<mod-y> }
+	.&y LDZ2 INC2 .&y STZ2
+	canvas/<draw> !panel/<draw>
+
+@zoom/move-l ( -- )
+	.&active LDZ ?{ #fffc !canvas/<mod-x> }
+	.&x LDZ2 #0001 SUB2 .&x STZ2
+	canvas/<draw> !panel/<draw>
+
+@zoom/move-r ( -- )
+	.&active LDZ ?{ #0004 !canvas/<mod-x> }
+	.&x LDZ2 INC2 .&x STZ2
+	canvas/<draw> !panel/<draw>
+
+(
+@|Font )
+
+@font/get-width ( str* -- width* )
+	str/len #30 SFT2 JMP2r
+
+@font/draw-str-right ( text* -- text* )
+	DUP2 /get-width STH2
+	.Screen/x DEI2k STH2r SUB2 ROT DEO2
+	( >> )
+
+@font/draw-str ( str* -- str* )
+	[ LIT2 01 -Screen/auto ] DEO
+	&>w
+		LDAk DUP ?{ POP INC2 JMP2r }
+		/<draw-chr>
+		INC2 !/>w
+
+@font/<draw-size> ( w h -- )
+	SWP /<draw-byte>
+	[ LIT "x ] /<draw-chr>
+	( >> )
+
+@font/<draw-byte> ( byte -- )
+	DUP #04 SFT /<draw-nibble>
+	( >> )
+
+@font/<draw-nibble> ( char -- )
+	hex/chr
+	( >> )
+
+@font/<draw-chr> ( char -- )
+	#20 SUB #00 SWP #30 SFT2 ;&spritesheet ADD2 .Screen/addr DEO2
+	[ LIT2 &color 03 -Screen/sprite ] DEO
+	JMP2r
+
+@font/<set-color> ( color -- )
+	,&color STR
+	JMP2r
+
+@cursor/<clear> ( -- )
+	[ LIT2 00 -Screen/auto ] DEO
+	#40 ;fill-icn !/<draw>
+
+@cursor/<update> ( -- )
+	/<clear>
+	#45 ;pointers-icns .Mouse/x DEI2 ,&x STR2
+	.Mouse/y DEI2 ,&y STR2
+	/<draw>
+	[ LIT2 42 -Screen/pixel ] DEO
+	JMP2r
+
+@cursor/<draw> ( color addr* -- )
+	.Screen/addr DEO2
+	[ LIT2 &x $2 ] .Screen/x DEO2
+	[ LIT2 &y $2 ] .Screen/y DEO2
+	.Screen/sprite DEO
+	JMP2r
+
+(
+@|Misc )
+
+@all/<redraw> ( -- )
+	menu/<draw-bg>
+	canvas/<draw-bg>
+	canvas/<draw-size>
+	canvas/<draw>
+	cursor/<clear>
+	filepath/<draw>
+	canvas/<draw-size>
+	filestate/<draw> !panel/<draw>
+
+@line/<paint> ( x1* y1* x* y* fn* -- )
+	;&fn STA2
+	;&y2 STA2
+	;&x2 STA2
+	STH2
+	STH2
+	( | x )
+	[ LIT2 ADD2r SUB2r ] ,&x2 LDR2 STH2kr SUB2k abs2 ,&dx STR2
+	gts2 [ JMP SWP POP ] ,&sx STR
+	SWP2r
+	( | y )
+	[ LIT2 ADD2r SUB2r ] ,&y2 LDR2 STH2kr SUB2k abs2 #0000 SWP2 SUB2 ,&dy STR2
+	gts2 [ JMP SWP POP ] ,&sy STR
+	,&dx LDR2 ,&dy LDR2 ADD2
+	&>w
+	
+		&>ww
+			( apply ) OVR2r STH2r STH2kr [ LIT2 &fn $2 ] JSR2
+			( y ) STH2kr [ LIT2 &y2 $2 ] NEQ2 ?{
+				( x ) OVR2r STH2r [ LIT2 &x2 $2 ] NEQ2 ?{
+					( stop ) POP2 POP2r POP2r JMP2r } }
+			( e .. e2 ) DUP2k ADD2 DUP2
+			( y ) [ LIT2 &dy $2 ] lts2 ?{
+				( e+dy ) SWP2 ,&dy LDR2 ADD2 SWP2
+				( x1+sx ) SWP2r [ LIT2r 0001 ] [ &sx $1 ] SWP2r }
+			( x ) [ LIT2 &dx $2 ] gts2 ?/>ww
+		( e+dx ) ,&dx LDR2 ADD2
+		( y1+sy ) [ LIT2r 0001 ] [ &sy $1 ] !/>w
+
+@within-rect ( x* y* rect -- flag )
+	STH
+	( y LTH rect.y1 ) DUP2 STHkr INC INC LDZ2 lts2 ?/skip
+	( y GTH rect.y2 ) INC2k STHkr #06 ADD LDZ2 gts2 ?/skip
+	SWP2
+	( x LTH rect.x1 ) DUP2 STHkr LDZ2 lts2 ?/skip
+	( x GTH rect.x2 ) INC2k STHkr #04 ADD LDZ2 gts2 ?/skip
+	POP2 POP2 POPr #01 JMP2r
+	&skip POP2 POP2 POPr #00 JMP2r
+
+@<draw-rect> ( x* -cols -rows addr* action* -- )
+	STH2
+	.Screen/addr DEO2
+	&>t
+		OVR2 .Screen/x DEO2
+		OVR
+		&>t2
+			DEOkr
+			INC DUP ?/>t2
+		POP <draw-lb>
+		INC DUP ?/>t
+	POP2 POP2 POP2r JMP2r
+
+@<draw-times> ( -cols auto addr* action* -- )
+	STH2
+	.Screen/addr DEO2
+	.Screen/auto DEO
+	&>t
+		DEOkr
+		INC DUP ?/>t
+	POP POP2r JMP2r
+
+
+
+( @|Brush )
+
+@brush/<paint-rect> ( -- )
+	.pointer/y1 LDZ2 .pointer/y0 LDZ2 GTH2k [ JMP SWP2 ]
+	&>ver
+		STH2k .pointer/x1 LDZ2 .pointer/x0 LDZ2 GTH2k [ JMP SWP2 ]
+		&>hor
+			DUP2 STH2kr /<apply>
+			INC2 gts2k ?/>hor
+		POP2 POP2 POP2r INC2 gts2k ?/>ver
+	POP2 POP2 canvas/<draw> !panel/<draw>
+
+%brush/outside ( x y -- t ) {
+	#00 SWP #00 .brush/size LDZ #30 SFT2 ;size-icns ADD2 ADD2 LDA #ff EOR SWP SFT #01 AND }
+
+@brush/<paint-dot> ( x* y* -- )
+	#0003 SUB2 ,&y STR2
+	#0004 SUB2 ,&x STR2
+	#0800
+	&>verd
+		STHk #0800
+		&>hord
+			DUP STHkr /outside ?{
+				( x ) #00 OVR [ LIT2 &x $2 ] ADD2
+				( y ) #00 STHkr [ LIT2 &y $2 ] ADD2 /<apply> }
+			INC GTHk ?/>hord
+		POP2 POPr INC GTHk ?/>verd
+	POP2 JMP2r
+
+@brush/<paint-magic> ( x* y* -- )
+	,&ym STR2
+	,&xm STR2
+	#0700
+	&>verm
+		STHk #0700
+		&>horm
+			( x ) #00 OVR [ LIT2 &xm $2 ] ADD2
+			( y ) #00 STHkr [ LIT2 &ym $2 ] ADD2 canvas/<magic-pixel>
+			INC GTHk ?/>horm
+		POP2 POPr INC GTHk ?/>verm
+	POP2 JMP2r
+
+@brush/<apply> ( x* y* -- )
+	ROTk ROT POP .&patt-fn LDZ2 JSR2 ?{ POP2 POP2 JMP2r }
+	.&oper LDZ2 JMP2
+
+@brush/get-tool ( -- ptr* )
+	/<set-oper>
+	( touch ) [ LIT2 00 -Mouse/state ] DEI #00 NEQ DUP ADD
+	( changed ) [ LIT2 00 &last $1 ] NEQ ADD DUP ADD
+	( lut ) .&tool LDZ #30 SFT ADD ;&tools-lut ADD2 LDA2
+	( record ) .Mouse/state DEI ,&last STR
+	JMP2r
+
+@brush/<set-oper> ( -- )
+	.&mode LDZ ?{
+		[ LIT2 01 -Mouse/state ] DEI LTH ?{ ;canvas/add-pixel .&oper STZ2
+			JMP2r } }
+	;canvas/remove-pixel .&oper STZ2
+	JMP2r
+
+@brush/<set-tool> ( tool -- )
+	.&tool STZ !panel/<draw-toolpane>
+	&<set-tool-pen> #00 !/<set-tool>
+	&<set-tool-brush> #01 !/<set-tool>
+	&<set-tool-line> #02 !/<set-tool>
+	&<set-tool-magic> #03 !/<set-tool>
+	&<set-tool-rect> #04 !/<set-tool>
+	&<set-tool-zoom> #05 !/<set-tool>
+
+@brush/<set-patt> ( patt -- )
+	#07 AND
+	( set fn ) #00 OVR DUP ADD ;patternize/lut ADD2 LDA2 .&patt-fn STZ2
+	.&patt STZ
+	( | select brush )
+	.&tool LDZ ?panel/<draw-pattpane>
+	#01 /<set-tool> !panel/<draw-pattpane>
+	&<set-patt1> #00 !/<set-patt>
+	&<set-patt2> #01 !/<set-patt>
+	&<set-patt3> #02 !/<set-patt>
+	&<set-patt4> #03 !/<set-patt>
+	&<set-patt5> #04 !/<set-patt>
+	&<set-patt6> #05 !/<set-patt>
+	&<set-patt7> #06 !/<set-patt>
+	&<set-patt8> #07 !/<set-patt>
+
+@brush/<decr-size> ( -- )
+	.&size LDZ #01 SUB !/<set-size>
+
+@brush/<incr-size> ( -- )
+	.&size LDZ INC
+	( >> )
+
+@brush/<set-size> ( size -- )
+	#07 AND
+	( | toggle mode on reselection )
+	DUP .&size LDZ NEQ ?{
+		.&mode LDZk #00 EQU SWP STZ }
+	.&size STZ
+	( | select brush )
+	.&tool LDZ ?panel/<draw-sizepane>
+	#01 /<set-tool> !panel/<draw-sizepane>
+
+@brush/<toggle-erase> ( -- )
+	.&mode LDZk #00 EQU SWP STZ !panel/<draw-sizepane>
+
+@brush/tools-lut [4
+	=pencil/hover =pencil/up =pencil/down =pencil/drag
+	=marker/hover =marker/up =marker/down =marker/drag
+	=stroke/hover =stroke/up =stroke/down =stroke/drag
+	=magic/hover =magic/up =magic/down =magic/drag
+	=box/hover =box/up =box/down =box/drag
+	=magnify/hover =magnify/up =magnify/down =magnify/drag ]
+
+@patternize/full ( x y -- c )
+	POP2 #01 JMP2r
+
+@patternize/a ( x y -- c )
+	ADD #01 AND #00 EQU JMP2r
+
+@patternize/b ( x y -- c )
+	#0303 AND2 ADDk STH
+	#0202 ADD2 #0303 AND2 ADD #00 EQU STHr #00 EQU ORA JMP2r
+
+@patternize/c ( x y -- c )
+	#0707 AND2 ADDk STH
+	#0404 ADD2 #0707 AND2 ADD #00 EQU STHr #00 EQU ORA JMP2r
+
+@patternize/diag-r ( x y -- c )
+	SUB #03 AND #00 EQU JMP2r
+
+@patternize/diag-l ( x y -- c )
+	ADD #03 AND #00 EQU JMP2r
+
+@patternize/ver ( x y -- c )
+	NIP #01 AND JMP2r
+
+@patternize/hor ( x y -- c )
+	POP #01 AND JMP2r
+
+@patternize/lut [
+	=&full =&a =&b =&c =&diag-r =&diag-l =&ver =&hor ]
+
+@guide/do-draw ( x* y* -- )
+	.Screen/y DEO2
+	.Screen/x DEO2
+	[ LIT2 42 -Screen/pixel ] DEO
+	JMP2r
+
+@guide/do-clear ( x* y* -- )
+	.Screen/y DEO2
+	.Screen/x DEO2
+	[ LIT2 40 -Screen/pixel ] DEO
+	JMP2r
+
+@guide/<draw-line> ( -- )
+	.zoom/active LDZ ?{
+		.&x LDZ2 .&y LDZ2 .&x2 LDZ2 .&y2 LDZ2 ;&do-draw !line/<paint> }
+	JMP2r
+
+@guide/<clear-line> ( -- )
+	.zoom/active LDZ ?{
+		.&x LDZ2 .&y LDZ2 .&x2 LDZ2 .&y2 LDZ2 ;&do-clear !line/<paint> }
+	JMP2r
+
+@guide/<clear-rect> ( -- )
+	.zoom/active LDZ ?{ #40 !/<line-rect> }
+	JMP2r
+
+@guide/<draw-rect> ( -- )
+	.zoom/active LDZ ?{ #42 !/<line-rect> }
+	JMP2r
+
+@guide/<line-rect> ( color -- )
+	STH
+	[ LITr -Screen/pixel ]
+	( | hor )
+	.&x2 LDZ2 .&x LDZ2 GTH2k [ JMP SWP2 ]
+	&>hor
+		DUP2 .Screen/x DEO2
+		.&y LDZ2 .Screen/y DEO2
+		DEOkr
+		.&y2 LDZ2 .Screen/y DEO2
+		DEOkr
+		INC2 GTH2k ?/>hor
+	POP2 POP2
+	( | ver )
+	.&y2 LDZ2 INC2 .&y LDZ2 GTH2k [ JMP SWP2 ]
+	&>ver
+		DUP2 .Screen/y DEO2
+		.&x LDZ2 .Screen/x DEO2
+		DEOkr
+		.&x2 LDZ2 .Screen/x DEO2
+		DEOkr
+		INC2 GTH2k ?/>ver
+	POP2 POP2 POP2r JMP2r
+
+(
+@|Tools )
+
+@pencil/down ( x* y* -> )
+	SWP2k .pointer/x0 STZ2
+	.pointer/y0 STZ2
+	OVR2 OVR2 .brush/oper LDZ2 JSR2
+	( >> )
+
+@pencil/up ( x* y* -> )
+	canvas/<request>
+	filestate/<change>
+	BRK
+
+@pencil/drag ( x* y* -> )
+	OVR2 OVR2 STH2
+	STH2
+	.pointer/x0 LDZ2 .pointer/y0 LDZ2 STH2r STH2r .brush/oper LDZ2 line/<paint>
+	.pointer/y0 STZ2
+	.pointer/x0 STZ2
+	BRK
+
+@pencil/hover ( x* y* -> )
+	POP2 POP2 BRK
+
+@marker/down ( x* y* -> )
+	SWP2k .pointer/x0 STZ2
+	.pointer/y0 STZ2
+	OVR2 OVR2 brush/<paint-dot>
+	( >> )
+
+@marker/up ( x* y* -> )
+	canvas/<request>
+	filestate/<change>
+	BRK
+
+@marker/drag ( x* y* -> )
+	OVR2 OVR2 STH2
+	STH2
+	.pointer/x0 LDZ2 .pointer/y0 LDZ2 STH2r STH2r ;brush/<paint-dot> line/<paint>
+	.pointer/y0 STZ2
+	.pointer/x0 STZ2
+	BRK
+
+@marker/hover ( x* y* -> )
+	POP2 POP2 BRK
+
+@stroke/down ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-line>
+	.pointer/y0 STZ2
+	.pointer/x0 STZ2
+	BRK
+
+@stroke/up ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-line>
+	.pointer/y1 STZ2
+	.pointer/x1 STZ2
+	.pointer/x0 LDZ2 .pointer/y0 LDZ2 .pointer/x1 LDZ2 .pointer/y1 LDZ2 ;brush/<paint-dot> line/<paint>
+	filestate/<change>
+	BRK
+
+@stroke/drag ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-line>
+	.pointer/y1 STZ2
+	.pointer/x1 STZ2
+	.pointer/x0 LDZ2 .pointer/y0 LDZ2 canvas/offset-pos .guide/y STZ2
+	.guide/x STZ2
+	.pointer/x1 LDZ2 .pointer/y1 LDZ2 canvas/offset-pos .guide/y2 STZ2
+	.guide/x2 STZ2
+	guide/<draw-line>
+	BRK
+
+@stroke/hover ( x* y* -> )
+	POP2 POP2 BRK
+
+@magic/up ( x* y* -> )
+	filestate/<change>
+	( >> )
+
+@magic/down ( x* y* -> )
+	( >> )
+
+@magic/drag ( x* y* -> )
+	#0003 SUB2 SWP2 #0003 SUB2 SWP2 brush/<paint-magic>
+	BRK
+
+@magic/hover ( x* y* -> )
+	POP2 POP2 BRK
+
+@box/down ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-rect>
+	.pointer/y0 STZ2
+	.pointer/x0 STZ2
+	BRK
+
+@box/up ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-rect>
+	.pointer/y1 STZ2
+	.pointer/x1 STZ2
+	brush/<paint-rect>
+	filestate/<change>
+	BRK
+
+@box/drag ( x* y* -> )
+	cursor/<clear>
+	guide/<clear-rect>
+	.pointer/y1 STZ2
+	.pointer/x1 STZ2
+	.pointer/x0 LDZ2 .pointer/y0 LDZ2 canvas/offset-pos .guide/y STZ2
+	.guide/x STZ2
+	.pointer/x1 LDZ2 .pointer/y1 LDZ2 canvas/offset-pos .guide/y2 STZ2
+	.guide/x2 STZ2
+	guide/<draw-rect>
+	BRK
+
+@box/hover ( x* y* -> )
+	POP2 POP2 BRK
+
+@magnify/up ( x* y* -> )
+	[ LIT2 00 -window/rows ] LDZ #01 SFT2 SUB2 .zoom/y STZ2
+	[ LIT2 00 -window/cols ] LDZ #01 SFT2 SUB2 .zoom/x STZ2
+	zoom/<toggle>
+	BRK
+
+@magnify/hover ( x* y* -> )
+	( >> )
+
+@magnify/down ( x* y* -> )
+	( >> )
+
+@magnify/drag ( x* y* -> )
+	POP2 POP2 BRK
+
+(
+@|tga )
+
+@tga/<load> ( -- )
+	;filepath/buf .File/name DEO2
+	#0012 .File/length DEO2
+	;image .File/read DEO2
+	( | rename )
+	filepath/<pop-ext>
+	;&icn-ext filepath/<push-str>
+	( | flip endianness )
+	;image/w LDA2k SWP SWP2 STA2
+	;image/h LDA2k SWP SWP2 STA2
+	( | resize canvas )
+	;image/w LDA2 #03 SFT2 NIP ;image/h LDA2 #03 SFT2 NIP canvas/<set-size>
+	filestate/<change>
+	( | get parser )
+	;image/image-type LDA #03 NEQ ?{ !/<parse-bw> }
+	;&error-unknown-txt str/<print>
+	[ #00 ;image/image-type LDA DUP ADD ] ;image-types ADD2 LDA2 str/<print>
+	#0a18 DEO
+	JMP2r
+
+	&error-unknown-txt "Unsupported 20 "tga-type: 20 00
+
+@tga/<parse-bw> ( -- )
+	#00 ;image/depth LDA #03 SFT .File/length DEO2
+	#0000 #0000
+	&>stream
+		;&pixel .File/read DEO2
+		.File/success-lb ] DEI ?{ POP2 POP2 JMP2r }
+		OVR2 OVR2 ROTk ROT POP
+		( | draw )
+		[ LIT2 00 _&pixel ] LDR #16 SFT ;&bw-lut ADD2 LDA2 JSR2 canvas/<set-pixel>
+		SWP2 INC2 DUP2 ;image/w LDA2 NEQ2 ?{
+			( linebreak ) POP2 #0000 SWP2 INC2 SWP2 }
+		SWP2 !/>stream
+	&pixel $8
+	&icn-ext "00x00.icn 00
+	&bw-lut [
+	=&shade-a =patternize/a =patternize/b =&shade-d ]
+
+@tga/shade-a ( -- pixel )
+	POP2 #01 JMP2r
+
+@tga/shade-d ( -- pixel )
+	POP2 #00 JMP2r
+
+@image-types-txts
+	&null "no-data $1
+	&rawc "RAW-color $1
+	&rawt "RAW-true $1
+	&rawbw "RAW-bw $1
+	&rlec "RLE-color $1
+	&rlet "RLE-true $1
+	&rlebw "RLE-bw $1
+	&err "err $1
+
+@image-types [4
+	=image-types-txts/null =image-types-txts/rawc =image-types-txts/rawt =image-types-txts/rawbw
+	=image-types-txts/err =image-types-txts/err =image-types-txts/err =image-types-txts/err
+	=image-types-txts/err =image-types-txts/rlec =image-types-txts/rlet =image-types-txts/rlebw ]
+
+@image &id-length $1 &color-map $1 &image-type $1 &map $5 &x $2 &y $2 &w $2 &h $2 &depth $1 &descriptor $1
+
+
+
+( manifest )
+
+@menu/<draw-bg> ( -- )
+	#0000 .Screen/x DEO2
+	#0000 .Screen/y DEO2
+	[ LIT2 00 -window/cols ] LDZ SUB #11 ;&bg-icn [ LIT2 02 -Screen/sprite ] !<draw-times>
+
+@menu/<draw> ( mask -- )
+	#0010 .Screen/x DEO2
+	#0004 .Screen/y DEO2
+	[ LIT2r &sel ff 00 ] [ LIT2 &manifest =manifest ]
+	&>cat
+		#0809 EQUkr STHr [ JMP SWP POP ] font/<set-color>
+		INC2k font/draw-str POP2 #20 font/<draw-chr>
+		skip-sub INCr LDAk ?/>cat
+	POP2 POP2r JMP2r
+
+@menu/<close> ( -- )
+	<untrap>
+	;&sel LDA DUP #ff EQU ?{
+		DUP #00 /<draw-sub>
+		#ff ;&sel STA
+		all/<redraw>
+		/<draw> }
+	POP JMP2r
+
+@menu/<select> ( cat -- )
+	( exists ) DUP /get-cat ORA ?{ POP JMP2r }
+	( clear ) ;&sel LDA
+	( unchanged ) EQUk ?/<deselect>
+	( unselected ) DUP #ff EQU ?{ DUP #00 /<draw-sub> }
+	POP
+	( draw ) all/<redraw>
+	#ff ;&sel-sub STA
+	DUP ;&sel STA
+	#ff /<draw-sub> !/<draw>
+
+@menu/<deselect> ( cat cat -- )
+	POP2 !/<close>
+
+@menu/<select-sub> ( sub -- )
+	/get-sub /<close>
+	ORAk ROT ROT JCN2
+	JMP2r
+
+@menu/<trap> ( -> )
+	;&on-mouse .Mouse/vector DEO2
+	cursor/<update>
+	BRK
+
+@menu/<draw-label> ( label* -- next-label* )
+	.Screen/x DEI2 .Screen/y DEI2 .Screen/auto DEI [ LIT2 f2 -Screen/auto ] DEO
+	;fill-icn ;blank-icn ;font/color LDA #00 EQU [ JMP SWP2 POP2 ] .Screen/addr DEO2
+	;font/color LDA .Screen/sprite DEO
+	.Screen/auto DEO
+	.Screen/y DEO2
+	( mod ) STH2k #0078 ADD2 .Screen/x DEO2
+	LDA2k get-modkey-str font/draw-str-right POP2 [ LITr -Screen/x ] DEO2r
+	#0004 ADD2 !font/draw-str
+
+@menu/on-mouse ( -> )
+	cursor/<update>
+	( | when touch cat )
+	[ LIT2 00 -Mouse/state ] DEI EQU ?{
+		.Mouse/y DEI2 #000c GTH2 ?{
+			.Mouse/x DEI2 /get-xcat /<select>
+			[ LIT2 00 -Mouse/state ] DEO
+			BRK } }
+	( | when sub active )
+	;&sel LDA #ff EQU ?{
+		( | when sel changed )
+		.Mouse/y DEI2 #0004 SUB2 #03 SFT2 NIP #01 SUB DUP ;&sel-sub LDA EQU ?{
+			DUP ;&sel-sub STA
+			;&sel LDA #ff /<draw-sub> }
+		POP
+		( | when touch sub )
+		[ LIT2 00 -Mouse/state ] DEI EQU ?{
+			;&sel-sub LDA /<select-sub>
+			[ LIT2 00 -Mouse/state ] DEO }
+		BRK }
+	( | do not leave if menu is active )
+	;&sel LDA INC ?{
+		.Mouse/y DEI2 #000c LTH2 ?{ /<close> } }
+	BRK
+
+@menu/get-cat ( cat -- cat* )
+	STH
+	[ LITr 00 ] ;&manifest LDA2
+	&>w
+		EQUkr STHr ?{
+			skip-sub INCr LDAk ?/>w
+		POP2 #0000 }
+	POP2r JMP2r
+
+@menu/get-sub ( sub -- sub* )
+	STH
+	;&sel LDA /get-cat LDAk STH
+	INC2 str/cap STHr #00
+	&>ls
+		DUP STHkr EQU ?{
+			SWP2 #0004 ADD2 str/cap SWP2 INC GTHk ?/>ls
+		POP2 POP2 POPr #0000 JMP2r }
+	POP2 INC2 INC2 LDA2 POPr JMP2r
+
+@menu/get-catx ( cat -- x* )
+	LIT2r 0000 ,&target-catx STR
+	[ LIT2 00 _&id ] STR
+	;&manifest LDA2
+	&>lcx
+		[ LIT &id 00 ] [ LIT &target-catx $1 ] EQU ?{
+			INC2k font/get-width #0008 ADD2 STH2
+			ADD2r skip-sub ,&id LDR INC ,&id STR
+			LDAk ?/>lcx
+		POP2 }
+	STH2r #0010 ADD2 JMP2r
+
+@menu/get-xcat ( x* -- <cat> )
+	#0010 SUB2 LIT2r 0000 ,&target-xcat STR2
+	[ LIT2 00 _&id-xcat ] STR
+	;&manifest LDA2
+	&>wxc
+		INC2k font/get-width #0008 ADD2 STH2r ADD2 DUP2 [ LIT2 &target-xcat $2 ] LTH2 ?{
+			POP2 POP2 [ LIT &id-xcat 00 ] JMP2r }
+		STH2
+		skip-sub ,&id-xcat LDR INC ,&id-xcat STR
+		LDAk ?/>wxc
+	POP2 POP2r #ff JMP2r
+
+@menu/<draw-sub> ( cat mask -- )
+	,&mask STR
+	POP ;&sel LDA /get-cat ORAk #00 EQU ?{
+		;&sel LDA /get-catx ,&anchor STR2
+		LDAk STH
+		INC2 str/cap STHr #00
+		&>subcat
+			STHk #0809 STHr [ LIT &sel-sub ff ] EQU [ JMP SWP POP ] [ LIT &mask $1 ] AND font/<set-color>
+			[ LIT2 &anchor $2 ] .Screen/x DEO2
+			#00 OVR INC #30 SFT2 #0004 ADD2 .Screen/y DEO2
+			SWP2 /<draw-label>
+			SWP2 INC GTHk ?/>subcat
+		POP2 POP2 }
+	POP2 JMP2r
+
+(
+@|TODOs )
+
+@find-modkey ( mod key -- fn* )
+	ORAk ?{ JMP2r }
+	,&mk STR2
+	;menu/manifest LDA2
+	&>cat
+		LDAk STH
+		INC2 str/cap STHr #00
+		&>subcat
+			OVR2 LDA2 [ LIT2 &mk $2 ] NEQ2 ?{
+				POP2 INC2 INC2 LDA2 JMP2r }
+			SWP2 #0004 ADD2 str/cap SWP2 INC GTHk ?/>subcat
+		POP2 LDAk ?/>cat
+	POP2 #0000 JMP2r
+
+@skip-sub ( sub* -- sub* )
+	LDAk STH
+	INC2 str/cap STHr #00
+	&>subcat
+		SWP2 #0004 ADD2 str/cap SWP2 INC GTHk ?/>subcat
+	POP2 JMP2r
+
+@get-modkey-str ( mod key -- str* )
+	;&buf #0008 mem/<clr>
+	( mod ) SWP STH
+	#0800 &loop STHkr OVR SFT #01 AND #00 EQU ?{
+		#00 OVR ;&buttons ADD2 LDA ;&buf str/<put> }
+	INC GTHk ?/loop
+	POP2
+	( mix ) DUP #00 NEQ STHr #00 NEQ #0101 NEQ2 ?{ LIT "+ ;&buf str/<put> }
+	( key ) DUP #08 NEQ ?{ ;&bsp !/cat }
+	DUP #09 NEQ ?{ ;&tab !/cat }
+	DUP #0d NEQ ?{ ;&ent !/cat }
+	DUP #20 NEQ ?{ ;&spc !/cat }
+	DUP #1b NEQ ?{ ;&esc !/cat }
+	DUP #7f NEQ ?{ ;&del !/cat }
+	DUP ;&buf str/<put> &end POP ;&buf JMP2r
+	&buf $8
+	&buttons "ABsSUDLR $1 &cat ;&buf str/<cat> !/end
+
+	&bsp "bsp $1
+	&tab "tab $1
+	&ent "ent $1
+	&spc "spc $1
+	&esc "esc $1
+	&del "del $1
+
+@exit ( -- )
+	#800f DEO
+	JMP2r
+
+(
+@|Theme )
+
+@theme/<reset> ( -- )
+	#f0ad #f0ef #f0be
+	( >> )
+
+@theme/<set> ( r* g* b* -- )
+	.System/b DEO2
+	.System/g DEO2
+	.System/r DEO2
+	JMP2r
+
+@theme/<load> ( -- )
+	;&path .File/name DEO2
+	#0002 .File/length DEO2
+	;&r .File/read DEO2
+	;&g .File/read DEO2
+	;&b .File/read DEO2
+	.File/success-lb DEI ?{ !/<reset> }
+	[ LIT2 &r $2 ] [ LIT2 &g $2 ] [ LIT2 &b $2 ] !/<set>
+
+	&path ".theme $1
+
+(
+@|Standard )
+
+@chr/hex ( char -- <val> )
+	( dec ) [ LIT "0 ] SUB DUP #09 GTH [ JMP JMP2r ]
+	( hex ) #27 SUB DUP #0a SUB #05 GTH [ JMP JMP2r ]
+	( nil ) POP #ff JMP2r
+
+@chr2/byte ( hn ln -- byte )
+	SWP chr/hex #40 SFT SWP chr/hex ORA JMP2r
+
+@hex/chr2 ( byte -- hn ln )
+	DUP #04 SFT /chr SWP
+	( >> )
+
+@hex/chr ( hex -- char )
+	#0f AND DUP #09 GTH #27 MUL ADD #30 ADD JMP2r
+
+@str/<print> ( str* -- )
+	&>wp
+		LDAk DUP ?{ POP POP2 JMP2r }
+		#18 DEO
+		INC2 !/>wp
+
+@str/cap ( str* -- end* )
+	LDAk ?{ INC2 JMP2r }
+	INC2 !/cap
+
+@str/cap-1 ( str* -- end* )
+	LDAk ?{ JMP2r }
+	INC2 !/cap-1
+
+@str/len ( str* -- len* )
+	DUP2 /cap-1 SWP2 SUB2 JMP2r
+
+@str/<put> ( chr str* -- )
+	/cap-1 INC2k LITr 00 STH2
+	STAr
+	STA
+	JMP2r
+
+@str/<cat> ( src* dst* -- )
+	/cap-1 STH2
+	&>w
+		LDAk STH2kr STA
+		INC2r INC2 LDAk ?/>w
+	POP2 #00 STH2r STA
+	JMP2r
+
+@mem/<clr> ( src* len* -- )
+	,&lclr STR2
+	,&aclr STR2
+	;&clr .System/expansion DEO2
+	JMP2r
+
+	&clr 00 &lclr $2 0000 &aclr $2 00
+
+@mem/<sfl> ( a* b* len* -- )
+	,&ll STR2
+	,&dst-l STR2
+	,&src-l STR2
+	;&mmu-sfl .System/expansion DEO2
+	JMP2r
+
+	&mmu-sfl 01 &ll $2 0000 &src-l $2 0000 &dst-l $2
+
+@mem/<sfr> ( a* b* len* -- )
+	,&lr STR2
+	,&dst-r STR2
+	,&src-r STR2
+	;&mmu-sfr .System/expansion DEO2
+	JMP2r
+
+	&mmu-sfr 02 &lr $2 0000 &src-r $2 0000 &dst-r $2
+
+
+
+@manifest
+	04 "Noodle 00 [
+		01 "n =filepath/<new> "New 00
+		01 "o =filepath/<open> "Open 00
+		01 "s =filepath/<save> "Save 00
+		01 "q =exit "Exit 00 ]
+	0b "Edit 00 [
+		14 00 =canvas/drag-u "Drag 20 "Up 00
+		24 00 =canvas/drag-d "Drag 20 "Down 00
+		44 00 =canvas/drag-l "Drag 20 "Left 00
+		84 00 =canvas/drag-r "Drag 20 "Right 00
+		21 00 =canvas/crop-h "Crop 20 "Height 00
+		11 00 =canvas/size-h "Size 20 "Height 00
+		41 00 =canvas/crop-w "Crop 20 "Width 00
+		81 00 =canvas/size-w "Size 20 "Width 00
+		00 09 =canvas/invert "Invert 00
+		01 "c =snarf/copy "Copy 00
+		01 "v =snarf/paste "Paste 00 ]
+	05 "Zoom 00 [
+		02 00 =zoom/<toggle> "Toggle 00
+		10 00 =zoom/move-u "Up 00
+		20 00 =zoom/move-d "Down 00
+		40 00 =zoom/move-l "Left 00
+		80 00 =zoom/move-r "Right 00 ]
+	09 "Tool 00 [
+		00 "q =brush/<set-tool-pen> "Pen 00
+		00 "w =brush/<set-tool-brush> "Brush 00
+		00 "e =brush/<set-tool-line> "Line 00
+		00 "r =brush/<set-tool-magic> "Magic 00
+		00 "t =brush/<set-tool-rect> "Rect 00
+		00 "y =brush/<set-tool-zoom> "Zoom 00
+		00 "x =brush/<toggle-erase> "Erase 00
+		00 "[ =brush/<decr-size> "Decr.Size 00
+		00 "] =brush/<incr-size> "Incr.Size 00 ]
+	08 "Pattern 00 [
+		00 "1 =brush/<set-patt1> "Full 00
+		00 "2 =brush/<set-patt2> "HalftoneA 00
+		00 "3 =brush/<set-patt3> "HalftoneB 00
+		00 "4 =brush/<set-patt4> "PokeDot 00
+		00 "5 =brush/<set-patt5> "DiagonalA 00
+		00 "6 =brush/<set-patt6> "DiagonalB 00
+		00 "7 =brush/<set-patt7> "Vertical 00
+		00 "8 =brush/<set-patt8> "Horizontal 00 ]
+	$1
+
+( icn )
+
+@hand-icn   [ 2020 20b8 7c7c 3838 ]
+@blank-icn  [ 0000 0000 0000 0000 ]
+@fill-icn   [ ffff ffff ffff ffff ]
+@hash-icn   [ aa55 aa55 aa55 aa55 ]
+@hash2-icn  [ cccc 3333 cccc 3333 ]
+@hash3-icn  [ aa00 8000 8000 8000 ]
+@diag-icn   [ 0000 0010 0000 0000 ]
+@state-icn  [ 1038 7cfe 7c38 1000 ]
+@ver-icn    [ ff00 0000 0000 0000 ]
+@hor-icn    [ 8080 8080 8080 8080 ]
+@pixel-icns [ aa00 8000 8000 8000 aa7f ff7f ff7f ff7f ]
+@eyes-icns  [ 0000 0082 4438 0000 0038 4492 2810 0000 ]
+@zoom/border-bottom [ ff00 0000 0000 0000 0033 cccc 3333 cccc ]
+@zoom/border-right  [ 8080 8080 8080 8080 3333 4c4c 3333 4c4c ]
+@zoom/border-corner [ 8000 0000 0000 0000 3333 cccc 3333 cccc ]
+
+@size-icns
+	0000 0010 0000 0000
+	0000 1038 1000 0000
+	0000 3838 3800 0000
+	0010 387c 3810 0000
+	0038 7c7c 7c38 0000
+	1038 7cfe 7c38 1000
+	387c fefe fe7c 3800
+	7cfe fefe fefe 7c00
+	0000 0000 0000 0000
+	0000 0010 0000 0000
+	0000 1028 1000 0000
+	0010 2844 2810 0000
+	0038 4444 4438 0000
+	1028 4482 4428 1000
+	3844 8282 8244 3800
+	7c82 8282 8282 7c00
+@patt-icns
+	fefe fefe fefe fe00
+	fed6 aad6 aad6 fe00
+	fe92 82d6 8292 fe00
+	fe82 92aa 9282 fe00
+	fea6 ca92 a6ca fe00
+	feca a692 caa6 fe00
+	feaa aaaa aaaa fe00
+	fe82 fe82 fe82 fe00
+@tool-icns
+	c0e0 5028 140a 0400
+	e0d0 a844 2212 0c00
+	c0b8 4848 7804 0200
+	a850 8850 a804 0200
+	fc84 8480 84ea 0400
+	3048 8484 4834 0200 ( zoom )
+	3245 8284 4834 0200 ( zoom out )
+@brush-icns
+	0000 0010 0000 0000
+	0000 1028 1000 0000
+	0000 3828 3800 0000
+	0010 2844 2810 0000
+	0038 4444 4438 0000
+	1028 4482 4428 1000
+	3844 8282 8244 3800
+	7c82 8282 8282 7c00
+	7cfe fefe fefe 7c00
+@pointers-icns
+	80c0 e0f0 f8e0 1000
+	2020 20b8 7c7c 3838
+
+@menu/bg-icn [
+	ffff ffff ffff ffff ffff ffff ffff ffff ]
+
+
+@appicon [
+	0000 0000 0000 0001 0000 0000 0000 0000
+	0c1e 1e07 037b fdff 0000 0000 0000 78fc
+	0000 0000 0000 78fc 0000 0000 0000 0078
+	0303 0707 0707 0404 0101 0303 0303 0303
+	ffff ffff ffff ff1f feff fff9 f6e9 c9e6
+	fefe ffff ffff fd82 fcfc fefe fe7e 3e7c
+	0402 0201 0000 0000 0301 0100 0000 0000
+	0600 0000 8048 3a07 f9ff ffff 7f37 0500
+	0204 0408 1020 c000 fcf8 f8f0 e0c0 0000 ]
+
+@font/spritesheet ( ft88 )
+0000 0000 0000 0000 0808 1010 1000 2000
+2448 0000 0000 0000 0a14 7e28 fc50 a000
+083c 5238 14a8 7020 44a8 4810 242a 4400
+1824 4862 9c88 7000 1020 0000 0000 0000
+0408 1020 2020 1008 2010 0808 0810 2040
+0050 2050 0000 0000 0000 2020 f820 2000
+0000 0000 0010 1020 0000 0000 7c00 0000
+0000 0000 0000 1000 0808 1010 2020 4040
+0c12 2242 4448 3000 0c04 0808 0810 1000
+0c12 0408 1020 7800 0e02 0418 0448 3000
+060a 1424 3e08 0800 1e20 3804 0448 3000
+0c12 2038 4448 3000 3e04 0810 2040 4000
+0c12 2418 2448 3000 0c12 221c 0448 3000
+0000 1000 0010 0000 0000 1000 0010 1020
+0000 0810 2010 0800 0000 7c00 7c00 0000
+0000 2010 0810 2000 3844 0418 2000 4000
+0c12 2e54 5844 3000 1c22 2244 7c88 8800
+3c22 4478 4488 f000 1c22 4040 8088 7000
+3c22 4244 4488 f000 3e20 4078 4080 f800
+3e20 4078 4080 8000 1c22 4040 9c88 7000
+2222 447c 4488 8800 1c08 1010 2020 7000
+0e04 0808 1090 6000 2224 4870 5090 8800
+1010 2020 2040 7c00 2236 4c44 4488 8800
+2222 6454 4c88 8800 1c22 4244 8488 7000
+3c22 4478 4080 8000 1c22 4244 9488 7400
+3c22 4478 4488 8800 1c22 4038 0488 7000
+7c10 2020 2040 4000 2222 4444 8888 7000
+4444 4448 5020 2000 2222 4454 a8a8 5000
+2224 2810 2848 8800 4448 5020 2040 4000
+3e04 0810 2040 f800 0c08 0810 1020 2030
+2020 2010 1008 0808 1808 1010 1020 2060
+2050 8800 0000 0000 0000 0000 0000 f800
+4020 1000 0000 0000 0000 1a24 4448 3400
+1020 3824 4448 3000 0000 1824 4048 3000
+0202 1a24 4448 3400 0000 1824 7840 3000
+0608 3c10 1020 20c0 0000 1a24 4838 9060
+1020 2834 2448 4800 0400 1808 1028 3000
+0400 1808 1010 20c0 1020 2834 2850 4800
+1808 1010 2028 3000 0000 542a 2a54 5400
+0000 2c32 2244 4400 0000 1824 4448 3000
+0000 2c12 2458 4040 0000 1a24 4c34 0408
+0000 2834 2040 4000 0000 1824 1048 3000
+0810 3c10 2028 3000 0000 2424 4858 2800
+0000 6424 4850 6000 0000 622a 5454 2800
+0000 2458 1034 4800 0000 2424 4838 9060
+0000 3448 1024 5800 0c10 1060 2040 4020
+1010 1010 1010 1010 0804 0408 0c10 1060
+0000 0032 4c00 0000 0000 0000 0000 0000
+
+@canvas/stack $100 &cap $2
+@canvas/buf
