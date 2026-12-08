@@ -1,0 +1,34 @@
+( Gemini Free "terminal" skeleton )
+|10 @Console &vector $2 &read $1 &pad $4 &type $1 &write $1 &error $1
+|20 @Screen  &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+
+|0100 ( Reset Vector )
+    ;on-console .Console/vector DEO2
+    ;on-key .Controller/vector DEO2
+BRK
+
+@on-key ( -> )
+    .Controller/key DEI
+    DUP #00 EQU ?&end
+    ( Send keystroke to Console output or local buffer )
+    DUP .Console/write DEO
+    draw-char
+    &end POP
+BRK
+
+@on-console ( -> )
+    ( Triggered when host or child process sends a byte )
+    .Console/read DEI
+    draw-char
+BRK
+
+@draw-char ( char -- )
+    ( Map ASCII char to 8x8 font sprite in memory )
+    #20 SUB #00 SWP #30 SFT ;font ADD2 .Screen/addr DEO2
+    #01 .Screen/sprite DEO
+    ( Advance cursor X by 8 pixels, wrap to next line if needed )
+    .Screen/x DEI2 #0008 ADD2 .Screen/x DEO2
+BRK
+
+@font ( Include 8x8 ASCII bitmap font data here )

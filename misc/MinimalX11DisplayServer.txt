@@ -1,0 +1,104 @@
+socat SSL server
+================
+
+	# generate cert
+	openssl genrsa -out server.key 2048
+	openssl req -new -key server.key -x509 -days 365 -out server.crt -subj "/CN=localhost"
+	cat server.key server.crt > server.pem
+
+	# execute uptime for each connection
+	socat openssl-listen:1443,reuseaddr,fork,cert=server.pem,verify=0 exec:'uptime'
+
+s6-tcpserver ?
+
+
+
+Minimal X11 display server
+==========================
+
+To implement a minimal 1-bit (monochrome) or 2-bit (4-level grayscale/palette) X11 display server from scratch, you need to implement the core X11 wire protocol, a basic window hierarchy manager, and a 2D rasterizer that writes directly to a bit-packed framebuffer.
+Unlike modern graphics systems, X11 does not require a GPU or complex compositing; it was explicitly designed in the 1980s for low-bit-depth dumb framebuffers.
+
+1. Transport and Wire Protocol
+
+• Connection Handshake: Listen on a Unix domain socket (/tmp/.X11-unix/X0) or TCP port (6000). Handle the initial connection setup packet (endianness byte 'B' or 'l', protocol version 11.0, and dummy authentication).
+• Setup Response: Return a setup block defining your server's Screen, root window ID, resource ID masks, and supported FORMAT and VISUALTYPE structures.
+• Binary Framing: Parse fixed-length request headers (major opcode, detail byte, 16-bit length in 4-byte units) and dispatch responses, errors, and asynchronous events (32 bytes each).
+
+2. Core Resource Management
+
+X11 is strictly object-oriented over the wire; clients allocate IDs and ask the server to track them in a hash table or array:
+• Windows: Maintain a tree structure starting from a single RootWindow. Track geometry (x, y, width, height), border width, mapping state (visible vs. hidden), background pixel/pixmap, and event masks.
+• Pixmaps: Offscreen memory buffers structured identically to your framebuffer.
+• Graphics Contexts (GCs): State structs holding foreground/background pixel values, line width, fill style, and raster operation (GXcopy, GXxor, etc.).
+• Colormaps: For 1-bit, advertise a StaticGray visual (0 = black, 1 = white). For 2-bit, advertise StaticGray (4 shades) or PseudoColor (a 4-entry RGB lookup table).
+
+3. Essential Opcodes (~25–30 Minimum)
+
+The full X11 core protocol has 127 opcodes, but basic clients (like xterm, xeyes, or a minimal window manager) only require a small subset to function:
+
+Category	Required Opcodes
+Window Lifecycle	CreateWindow, MapWindow, UnmapWindow, DestroyWindow, ConfigureWindow, ChangeWindowAttributes, GetGeometry
+Drawing & Buffers	CreatePixmap, FreePixmap, CreateGC, ChangeGC, FreeGC, ClearArea, PutImage, GetImage, CopyArea
+2D Primitives	PolyPoint, PolyLine, PolySegment, PolyRectangle, PolyFillRectangle, PolyText8
+Input & Atoms	InternAtom, GetAtomName, GrabPointer, UngrabPointer, QueryPointer, GetKeyboardMapping
+Color & Fonts	AllocColor, OpenFont, CloseFont, QueryFont
+
+
+4. Bit-Packed 2D Rasterizer
+
+• Memory Layout: Pack 8 pixels per byte (1-bit) or 4 pixels per byte (2-bit), paying strict attention to bitmap_bit_order (MSBFirst vs LSBFirst) and scanline_pad (typically 8, 16, or 32 bits) declared in your setup response.
+• Clipping & Damage: Clip all drawing operations against the target window's bounds and any overlapping sibling windows. When a window is uncovered or mapped, emit Expose events so clients know to redraw themselves.
+• Bitmap Fonts: You must bundle at least one built-in bitmap font (e.g., an 8x13 fixed-width font array) and map it to the name "fixed" and "cursor", as almost every legacy X11 client will crash if OpenFont("fixed") fails.
+
+5. Input Loop
+
+• Poll hardware input devices (e.g., Linux /dev/input/event* or raw UART/GPIO) alongside your client sockets using select() or epoll().
+• Translate raw scan codes and mouse deltas into X11 KeyPress, KeyRelease, ButtonPress, and MotionNotify events, routing them to the focused window or the window directly under the cursor.
+
+Practical Shortcut: TinyX / KDrive
+
+If your goal is to run X11 on constrained hardware rather than writing a protocol parser from scratch, you can compile Xorg's KDrive (Xfbdev) with modern extensions (GLX, XRandR, Composite) disabled. It natively supports 1-bit and 2-bit Linux framebuffers out of the box.
+Are you building this from scratch as a learning project, or targeting specific constrained hardware (like an e-ink screen or microcontroller)? If you share your target language and platform, I can provide a minimal connection-handshake skeleton or specific opcode layouts.
+
+
+Targeting uxn/varvara
+=====================
+
+Targeting Uxn/Varvara changes the architecture significantly because you are constrained to 64 KB of main RAM, an 8/16-bit stack VM with no native networking, and a 2-bit planar display system. [1] (https://wiki.xxiivv.com/site/varvara.html), [2] (https://www.youtube.com/watch?v=qogCwa12jEg&t=103)
+To run an X11 display server inside Uxn/Varvara, you must bridge external sockets into Varvara's I/O ports and map X11's memory-hungry abstractions onto Uxn's tiny memory footprint.
+
+1. Transport Bridge (Getting X11 Bytes into Uxn)
+
+Standard Varvara has no network device—only Console (stdin/stdout) and File devices. [1] (https://www.youtube.com/watch?v=qogCwa12jEg&t=103), [2] (https://wiki.xxiivv.com/site/varvara.html)
+• Host Bridge (Console Device): Run your Uxn ROM under a wrapper like socat or UCSPI (s6-tcpserver) listening on TCP port 6000, piping socket traffic directly into Varvara's Console/read vector and Console/write port. [1] (https://skarnet.org/lists/skaware/2093.html), [2] (https://wiki.xxiivv.com/site/varvara.html), [3] (https://unix.stackexchange.com/questions/508362/running-an-x11-application-on-a-kvm-guest-so-it-displays-on-the-host-system)
+• Multiplexing Limitation: Because Console is a single byte stream, you can either support one X11 client at a time (which actually avoids window overlapping/clipping math!) or wrap multiple clients in a tiny custom framing header on the host side.
+
+2. Memory Budget (Fitting X11 into 64 KB)
+
+Uxn gives you 64 KB of main memory (plus optional 64 KB expansion banks via the System device if your emulator supports them). [1] (https://wiki.xxiivv.com/site/varvara.html), [2] (https://www.youtube.com/watch?v=qogCwa12jEg&t=103)
+• Fixed-Size Resource Tables: Forget hash tables. Pre-allocate tiny static arrays for 8–16 Windows, 8–16 Graphics Contexts, and 4–8 Pixmaps (each struct ~16–24 bytes).
+• Offscreen Pixmaps: If you lack expansion memory banks, skip offscreen pixmaps or restrict them to tiny 1-bit 16x16 cursors and stipple patterns, as a single 640x480 2-bit buffer takes 76.8 KB—more than Uxn's entire address space.
+• Built-in Font: Store a 1-bit 8x8 ASCII bitmap font (96 chars * 8 bytes = 768 bytes) directly in ROM and alias both "fixed" and "cursor" to it.
+
+3. Mapping X11 Graphics to Varvara's Screen Device
+
+Varvara's display is natively 2-bit (4 colors defined in System/red, green, blue), split into two 1-bit layers: background (bg) and foreground (fg). [1] (https://wiki.xxiivv.com/site/varvara.html), [2] (https://www.youtube.com/watch?v=qogCwa12jEg&t=103)
+• 1-Bit X11 Server (Easiest): Advertise a 1-bit StaticGray visual. Draw everything onto Varvara's bg layer using Screen/pixel, leaving the fg layer exclusively for the hardware mouse cursor so you never have to erase/redraw background pixels when the mouse moves.
+• 2-Bit X11 Server: Advertise a 2-bit PseudoColor visual (4 palette entries) and map those 4 entries directly to Varvara's System RGB palette ports. You can combine bg and fg bits (00, 01, 10, 11) per pixel to get all 4 colors simultaneously, or use Screen/sprite in 2-bit (2bpp) mode for fast 8x8 tile blits (PutImage / PolyText8).
+• Raster Operations: Varvara's Screen/pixel and Screen/sprite ports natively support XOR blending modes, which makes implementing X11's GXxor (rubber-band selection boxes, text cursors) trivial without reading back framebuffer memory. [1] (https://wiki.xxiivv.com/site/varvara.html)
+
+4. Event Loop & Input Mapping
+
+Varvara is entirely event-driven via 16-bit vectors: [1] (https://wiki.xxiivv.com/site/varvara.html), [2] (https://www.youtube.com/watch?v=qogCwa12jEg&t=457)
+• Console Vector: Fires whenever bytes arrive from the X11 client. Buffer incoming bytes until you have a complete X11 request (4 + length * 4 bytes), execute the opcode, and immediately write any reply/error bytes to Console/write.
+• Mouse Vector: Reads Mouse/x, Mouse/y, and Mouse/state, moves your cursor sprite on the fg layer, and emits X11 MotionNotify, ButtonPress, or ButtonRelease 32-byte packets to Console/write.
+• Controller Vector: Maps Varvara key/button events to X11 KeyPress / KeyRelease packets using a hardcoded US-ASCII keycode lookup table (returned during GetKeyboardMapping). [1] (https://wiki.xxiivv.com/site/varvara.html), [2] (https://www.youtube.com/watch?v=qogCwa12jEg&t=457)
+
+5. Minimal X11 Scope for Uxn
+
+Because Uxn runs at ~10–50 MIPS on typical hosts/MCUs, keep the X11 protocol footprint ruthless:
+• Single-Client Mode: If you support only one client connection at a time, you can skip window clipping trees and Expose region tracking—every draw call goes straight to Screen/pixel clipped only to screen bounds.
+• Endianness: Uxn is strictly big-endian. In your X11 connection setup, accept 'B' (MSBFirst) natively, or byte-swap incoming 16/32-bit integers on the fly if a little-endian ('l') client like xterm on x86 connects. [1] (https://wiki.xxiivv.com/site/varvara.html)
+Would you like to see:
+Uxntal memory layout & struct definitions for the X11 resource table and handshake parserThe exact byte-by-byte X11 setup reply needed to satisfy XOpenDisplay() on a 2-bit Varvara screenA shell/socat wrapper command to bridge an X11 TCP socket into uxnemu or uxncli

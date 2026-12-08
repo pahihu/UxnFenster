@@ -1,0 +1,170 @@
+( Gemini Free uVNC skeleton [ CTK VNC Server ] )
+( ------------------------   How to use it?   --------------------------
+  build ROM:
+	uxnasm vnc.tal vnc.rom
+  start socat:
+  	socat TCP-LISTEN:5900,reuseaddr,fork EXEC:"uxncli vnc.rom"
+  connect VNC client:
+  	vncviewer localhost:5900 -LowColorLevel=1 -PreferredEncoding=raw
+---------------------------------------------------------------------- )
+
+( Devices )
+|00 @System  &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &halt $1
+|10 @Console &vector $2 &read $1 &pad $4 &type $1 &write $1 &error $1
+
+( Zero Page )
+|0000
+@state   $1  ( 0=ver, 1=init, 2=loop, 3=skip, 4=key, 5=fb_req )
+@skip    $2  ( remaining bytes to read/discard for current packet )
+@buf     $10 ( scratch buffer for incoming packet headers )
+@idx     $1  ( index into scratch buffer )
+@cursor  $2  ( current cell index 0..999 )
+
+|0100 ( Reset )
+    ;on-console .Console/vector DEO2
+    ( Send RFB 003.003\n )
+    ;rfb-ver #000c send-bytes
+BRK
+
+@on-console ( -> )
+    .Console/read DEI
+    .state LDZ
+    DUP #00 EQU ?&ver
+    DUP #01 EQU ?&init
+    DUP #02 EQU ?&cmd
+    DUP #03 EQU ?&skip
+    DUP #04 EQU ?&key
+    DUP #05 EQU ?&fb-req
+    POP POP
+BRK
+
+&ver ( byte state -- )
+    POP POP
+    .idx LDZ INC DUP .idx STZ
+    #0c NEQ ?&end
+    ( Client version received; send SecurityType = 1 [None] )
+    #00 .idx STZ
+    #01 .state STZ
+    ;sec-none #0004 send-bytes
+    &end BRK
+
+&init ( byte state -- )
+    POP POP ( Read 1-byte ClientInit shared-flag )
+    #02 .state STZ
+    ;server-init #001b send-bytes ( 24-byte header + "uxn" )
+    BRK
+
+&cmd ( byte state -- )
+    POP
+    DUP #00 EQU ?&set-pxfmt
+    DUP #02 EQU ?&set-enc
+    DUP #03 EQU ?&start-fb
+    DUP #04 EQU ?&start-key
+    DUP #05 EQU ?&start-ptr
+    POP BRK
+
+&set-pxfmt ( byte -- )
+    POP #0013 .skip STZ2 #03 .state STZ BRK
+&set-enc ( byte -- )
+    POP #0003 .skip STZ2 #03 .state STZ BRK ( Simplified: skips header; parse count in full build )
+&start-ptr ( byte -- )
+    POP #0005 .skip STZ2 #03 .state STZ BRK
+&start-key ( byte -- )
+    POP #00 .idx STZ #04 .state STZ BRK
+&start-fb ( byte -- )
+    POP #00 .idx STZ #05 .state STZ BRK
+
+&skip ( byte state -- )
+    POP POP
+    .skip LDZ2 #0001 SUB2 DUP2 .skip STZ2
+    #0000 NEQ2 ?&skip-end
+    #02 .state STZ
+    &skip-end BRK
+
+&key ( byte state -- )
+    POP
+    .idx LDZ ;buf ADD STA
+    .idx LDZ INC DUP .idx STZ
+    #07 NEQ ?&key-end
+    ( buf[0] = down-flag, buf[6] = low byte of X11 keysym )
+    ;buf LDA #00 EQU ?&key-done
+    ;buf #0006 ADD LDA
+    DUP #20 LTH ?&key-ctrl
+    DUP #7e GTH ?&key-ctrl
+    ( Write printable ASCII to text grid at cursor )
+    ;grid .cursor LDZ2 ADD2 STA
+    .cursor LDZ2 INC2 #03e8 MOD2 .cursor STZ2
+    &key-ctrl POP
+    &key-done
+    #02 .state STZ
+    &key-end BRK
+
+&fb-req ( byte state -- )
+    POP POP ( Discard 9 bytes of FramebufferUpdateRequest )
+    .idx LDZ INC DUP .idx STZ
+    #09 NEQ ?&fb-end
+    #02 .state STZ
+    send-framebuffer
+    &fb-end BRK
+
+@send-framebuffer ( -- )
+    ( Header: msg=0, pad=0, rects=1, x=0, y=0, w=320, h=200, enc=0 [Raw] )
+    ;fb-header #0010 send-bytes
+    ( Stream 25 rows of 8 scanlines of 40 characters = 64,000 bytes )
+    #1900 ( row: 0..24 )
+    &row-loop
+        #0800 ( scanline: 0..7 )
+        &line-loop
+            #2800 ( col: 0..39 )
+            &col-loop
+                ( Lookup char at row*40 + col, fetch font row byte, emit 8 RGB332 pixels )
+                emit-char-scanline
+                INC DUP #28 LTH ?&col-loop
+            POP2
+            INC DUP #08 LTH ?&line-loop
+        POP2
+        INC DUP #19 LTH ?&row-loop
+    POP2
+JMP2r
+
+@emit-char-scanline ( row line col -- row line col )
+    ( Calculate char index = row * 40 + col )
+    OVR2 POP #00 SWP #0028 MUL2
+    OVR #00 SWP ADD2
+    ;grid ADD2 LDA ( char )
+    #20 SUB #00 SWP #30 SFT ;font ADD2 ( font glyph base )
+    OVR #00 SWP ADD2 LDA ( 8-bit glyph row )
+    #80 ( bitmask )
+    &bit-loop
+        OVR OVR AND #00 EQU ?&bg
+        #ff .Console/write DEO !&next-bit ( White pixel: 0xff in RGB332 )
+        &bg #12 .Console/write DEO ( Dark blue pixel: 0x12 in RGB332 )
+        &next-bit
+        #01 SFT DUP #00 NEQ ?&bit-loop
+    POP2
+JMP2r
+
+@send-bytes ( addr* len* -- )
+    OVR2 ADD2 SWP2
+    &loop
+        LDAk .Console/write DEO
+        INC2 LTH2k ?&loop
+    POP2 POP2
+JMP2r
+
+( RFB Protocol Constants )
+@rfb-ver     "RFB 20 "003.003 0a
+@sec-none    0000 0001
+@server-init
+    0140 00c8           ( 320 x 200 )
+    08 08 00 01         ( 8bpp, depth 8, little-endian, true-color )
+    0007 0007 0003      ( R/G/B max: 7, 7, 3 )
+    05 02 00 000000     ( R/G/B shifts: 5, 2, 0 + 3 pad )
+    0000 0003 "uxn      ( Name length 3 + "uxn" )
+@fb-header
+    00 00 0001          ( FramebufferUpdate, 1 rect )
+    0000 0000 0140 00c8 ( x=0, y=0, w=320, h=200 )
+    0000 0000           ( Raw encoding = 0 )
+
+@font ( Include 96 * 8 = 768 bytes of 8x8 ASCII 0x20..0x7F font data here )
+@grid $3e8 ( 40 x 25 = 1000 bytes character grid )
