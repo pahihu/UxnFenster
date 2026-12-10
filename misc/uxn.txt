@@ -1,0 +1,56 @@
+           BRK 00                PC:0
+       a'  JCI 20            a'? PC+:M[PC]" PC+:2
+           JMI 40                PC+:M[PC]" PC+:2
+           JSI 60  .PC"          PC+:M[PC]" PC+:2
+           
+         LIT   80  M[PC]'        PC+:1
+         LIT2  a0  M[PC]"        PC+:2
+         LITr  c0  .M[PC]'       PC+:1
+         LIT2r e0  .M[PC]"       PC+:2
+           
+        a  INC 01  a+1
+        a  POP 02
+      a b  NIP 03  b
+      a b  SWP 04  b a
+    a b c  ROT 05  b c a
+        a  DUP 06  a a
+      a b  OVR 07  a b a
+      a b  EQU 08  a=b'
+      a b  NEQ 09  a!=b'
+      a b  GTH 0a  a>b'
+      a b  LTH 0b  a<b'
+        a  JMP 0c                PC+/-:a
+     a' b  JCN 0d            a'? PC+/-:b
+        a  JSR 0e  .PC"          PC+/-:a
+        a  STH 0f  .a
+       a'  LDZ 10  M[a']
+     a b'  STZ 11                M[b']:a
+       a'  LDR 12  M[PC+/-a']
+     a b'  STR 13                M[PC+/-b']:a
+       a"  LDA 14  M[a"]
+     a b"  STA 15                M[b"]:a
+       a'  DEI 16  D[a']
+     a b'  DEO 17                D[b']:a
+      a b  ADD 18  a+b
+      a b  SUB 19  a-b
+      a b  MUL 1a  a*b
+      a b  DIV 1b  a%b|0
+      a b  AND 1c  a&b
+      a b  ORA 1d  a|b
+      a b  EOR 1e  a^b
+    a hl'  SFT 1f  a>>l<<h
+
+Padding Runes               Number Rune
+| absolute  $ relative      # lit
+
+Label Runes                 Ascii Runes
+@ parent    & child         " raw str
+
+Addressing Runes            Wrapping runes
+, lit rel   _ raw rel       ( ) comment
+. lit zp    - raw zp        { } anonymous
+; lit abs   = raw abs       [ ] ignored
+
+Immediate Runes             Pre-processor Runes
+! jmi       ? jci           %nm { } macro
+
