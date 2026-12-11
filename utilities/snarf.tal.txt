@@ -1,0 +1,16 @@
+|0100 @snarf/length
+
+@snarf/copy ( data* length* -- )
+	;&path .File/name DEO2
+	.File/length DEO2
+	.File/write DEO2
+	JMP2r
+
+@snarf/paste ( addr* -- length* )
+	;&path .File/name DEO2
+	;&length .File/length DEO2
+	;&buf .File/read DEO2
+	.File/success DEI2
+	JMP2r
+
+&buf $&length
