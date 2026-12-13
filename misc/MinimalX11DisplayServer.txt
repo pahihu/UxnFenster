@@ -1,3 +1,42 @@
+Running the Uxntal X11 ROM
+==========================
+
+Build uxn-fenster using README.txt if needed. Assemble the server:
+
+    ./uxn-fenster uxntal/drifblim.rom misc/x11.tal.txt x11.rom
+
+With the host graphical display available, start this listener:
+
+    socat TCP4-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork EXEC:"./uxn-fenster -1x x11.rom",pipes
+
+From another shell, connect a client to X display :1:
+
+    DISPLAY=127.0.0.1:1 xdpyinfo
+    DISPLAY=127.0.0.1:1 xmessage -geometry 180x100+30+40 -xrm '*international:false' -xrm '*font:fixed' 'Hello from X11'
+
+Leave the listener's DISPLAY pointing at the host display. Each accepted
+connection gets a separate Uxn instance and Fenster window. The listener
+uses plain X11 without authentication, so keep it bound to loopback. The
+Console stream carries binary protocol bytes without a PTY.
+
+The ROM accepts both wire byte orders and provides a 320x240 monochrome
+StaticGray desktop. Packed backing stores live in Uxn RAM, and the Screen
+vector composites mapped windows. The core subset includes window and
+pixmap drawing, image transfer, graphics contexts, ASCII bitmap text,
+atoms, bounded window properties, and mouse and keyboard events. Click a
+window to focus it. The ROM emits a press and release for each character
+from the Varvara Controller. The host pointer is used for cursor display.
+
+The fixed RAM budget allows five client windows (three compact and two
+full-size), two 128x64 pixmaps, and requests up to 4096 bytes. Compact
+windows are at most 192x112. Clients have separate desktops and the server
+implements no X extensions or window manager.
+
+With DISPLAY set to the host graphical display, run the wire tests with:
+
+    python3 misc/test_x11_rom.py
+
+
 socat SSL server
 ================
 

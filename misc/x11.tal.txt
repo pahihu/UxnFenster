@@ -1,0 +1,1518 @@
+( Uxn X11 [ single client, core protocol, 1-bit StaticGray ]
+  Assemble with Drifblim and connect Console over a binary socat pipe.
+  See misc/MinimalX11DisplayServer.txt for the command and supported subset. )
+|00 @System &pad $8 &red $2 &green $2 &blue $2 &unused $1 &halt $1
+|10 @Console &vector $2 &read $1 &pad $4 &type $1 &write $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1
+    &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1
+
+%R8  { ;request ADD2 LDA }
+%R16 { ;request ADD2 read-short }
+%RID { ;request ADD2 read-id }
+%P8  { ;reply ADD2 STA }
+%P16 { ;reply ADD2 put-short }
+%PID { ;reply ADD2 put-id }
+%D8  { .draw LDZ2 ADD2 LDA }
+%D16 { .draw LDZ2 ADD2 LDA2 }
+%S8  { .draw LDZ2 ADD2 STA }
+%S16 { .draw LDZ2 ADD2 STA2 }
+%G8  { .gc LDZ2 ADD2 LDA }
+%G16 { .gc LDZ2 ADD2 LDA2 }
+%GS8 { .gc LDZ2 ADD2 STA }
+%GS16 { .gc LDZ2 ADD2 STA2 }
+
+( drawable record, 32 bytes:
+  id parent x y w h surface stride (eight shorts)
+  mapped bg border depth (four bytes), event mask low/high (two shorts)
+  border pixel, allocated slot number, six unused bytes )
+|0000
+@little $1 @ready $1 @op $1 @have $2 @need $2 @seq $2
+@prop $2 @draw $2 @gc $2 @find-id $2 @find-end $2 @src $2 @dest $2 @id $2 @end $2
+@temp-a $2 @temp-b $2 @temp-c $2 @i $2 @j $2 @k $2
+@args $2 @mask-lo $2 @mask-hi $2
+@px $2 @py $2 @x0 $2 @y0 $2 @x1 $2 @y1 $2
+@sx $2 @sy $2 @w $2 @h $2 @ox $2 @oy $2 @scan $2
+@color $1 @pixel-addr $2 @ink $1 @paper $1 @rop $1 @dirty $1 @glyph $1
+@focus $2 @mouse-x $2 @mouse-y $2 @buttons $1 @event-code $1 @detail $1
+@clock $2 @atom-count $1 @clip-count $1
+@line-x $2 @line-y $2 @line-dx $2 @line-dy $2 @line-w $2
+@line-sx $2 @line-sy $2 @line-err $2
+@img-stride $2 @img-base $2 @format $1
+
+|0100
+    #0fff .System/red DEO2 #0fff .System/green DEO2 #0fff .System/blue DEO2
+    #0140 .Screen/width DEO2 #00f0 .Screen/height DEO2
+    ;drawables .focus STZ2
+    ;redraw .Screen/vector DEO2
+    ;on-key .Controller/vector DEO2
+    ;on-mouse .Mouse/vector DEO2
+    ;on-console .Console/vector DEO2
+    #000c .need STZ2
+BRK
+
+@on-console ( -> )
+    .Console/type DEI #01 EQU ?&data
+    .Console/type DEI DUP #04 EQU SWP #07 EQU ORA ?&close
+BRK
+    &data .Console/read DEI receive BRK
+    &close #80 .System/halt DEO BRK
+
+@receive ( byte -- )
+    .have LDZ2 ;request ADD2 STA
+    .have LDZ2 INC2 DUP2 .have STZ2 .need LDZ2 NEQ2 ?&wait
+    .ready LDZ ?&command
+    .have LDZ2 #000c NEQ2 ?&complete-setup
+    #0000 R8 DUP #42 EQU OVR #6c EQU ORA ?{ POP !fatal }
+    #6c EQU .little STZ
+    #0002 R16 #000b NEQ2 #0004 R16 ORA ORA ?&refuse
+    #0006 R16 #03ff GTH2 #0008 R16 #03ff GTH2 ORA ?&refuse
+    #0006 R16 pad4 #0008 R16 pad4 ADD2 #000c ADD2
+    DUP2 #000c EQU2 ?{ .need STZ2 JMP2r }
+    POP2
+    &complete-setup
+        .little LDZ ?&setup-le
+        ;setup-be !&setup-reply
+        &setup-le ;setup-le
+        &setup-reply #0080 send-bytes
+        #01 .ready STZ !reset-request
+    &refuse
+        .little LDZ ?&refuse-le
+        ;refuse-be !&reject
+        &refuse-le ;refuse-le
+        &reject #0008 send-bytes !fatal
+    &command
+        .have LDZ2 #0004 EQU2 ?{
+            dispatch !reset-request
+        }
+        #0002 R16 DUP2 #0000 EQU2 ?&bad-length
+        DUP2 #0400 GTH2 ?&bad-length
+        #20 SFT2 DUP2 #0004 EQU2 ?{
+            .need STZ2 JMP2r
+        }
+        POP2 dispatch !reset-request
+    &bad-length
+        POP2
+        .seq LDZ2 INC2 .seq STZ2 #0000 R8 .op STZ
+        #10 #0000 error !fatal
+    &wait JMP2r
+
+@fatal #81 .System/halt DEO BRK
+
+@reset-request ( -- )
+    #0000 .have STZ2 #0004 .need STZ2 JMP2r
+
+@pad4 #0003 ADD2 #fffc AND2 JMP2r
+
+@read-short ( addr* -- x* )
+    LDA2 .little LDZ ?{ JMP2r } SWP JMP2r
+
+@read-id ( addr* -- id* )
+    .little LDZ ?&le
+    LDA2k ORA ?&large
+    INC2 INC2 LDA2 JMP2r
+    &le
+        DUP2 INC2 INC2 LDA2 ORA ?&large
+        LDA2 SWP JMP2r
+    &large POP2 #ffff JMP2r
+
+@put-short ( val* address* -- )
+    .little LDZ ?{ STA2 JMP2r }
+    STH2 SWP STH2r STA2 JMP2r
+
+@put-id ( val* address* -- )
+    .little LDZ ?{ INC2 INC2 }
+    !put-short
+
+@send-bytes ( address* count* -- )
+    OVR2 ADD2 SWP2
+    GTH2k ?{
+        POP2 POP2 JMP2r
+    }
+    &loop
+        LDAk .Console/write DEO INC2 GTH2k ?&loop
+    POP2 POP2 JMP2r
+
+@send-zero-pad ( count* -- )
+    DUP2 pad4 SWP2 SUB2 ;zero SWP2 !send-bytes
+
+@clear-reply ( -- )
+    ;reply
+    &loop DUP2 #00 ROT ROT STA INC2 DUP2 ;reply/end LTH2 ?&loop
+    POP2
+    .seq LDZ2 #0002 P16 JMP2r
+
+@reply-type ( extra words* -- )
+    clear-reply #01 #0000 P8 #0004 PID JMP2r
+
+@reply-empty ( -- )
+    #0000 reply-type !send-reply
+
+@send-reply ;reply #0020 !send-bytes
+
+@error ( code id* -- )
+    clear-reply #0004 PID #0001 P8 .op LDZ #000a P8 !send-reply
+
+@bad-value ( -- ) #02 #0000 !error
+@bad-match ( -- ) #08 #0000 !error
+@bad-length ( -- ) #10 #0000 !error
+@bad-alloc ( -- ) #0b #0000 !error
+@bad-window ( -- ) #03 .id LDZ2 !error
+@bad-drawable ( -- ) #09 .id LDZ2 !error
+@bad-gc ( -- ) #0d .id LDZ2 !error
+@bad-id ( -- ) #0e .id LDZ2 !error
+
+@dispatch ( -- )
+    .seq LDZ2 INC2 .seq STZ2
+    #0000 R8 DUP .op STZ
+    DUP #80 LTH ?{ POP !unsupported }
+    #00 SWP ;min-request ADD2 LDA
+    DUP ?{ POP !unsupported }
+    #00 SWP .have LDZ2 GTH2 ?bad-length
+    #00 .op LDZ #10 SFT2 ;handlers ADD2 LDA2 JMP2
+
+@unsupported #01 #0000 !error
+@noop JMP2r
+
+@find-record ( id* start* end* -- record* )
+    .find-end STZ2 SWP2 .find-id STZ2
+    &loop
+        DUP2 .find-end LDZ2 LTH2 ?{ POP2 #0000 JMP2r }
+        LDA2k .find-id LDZ2 EQU2 ?&found
+        #0020 ADD2 !&loop
+    &found JMP2r
+
+@find-window ;drawables ;drawables/pixmaps !find-record
+@find-drawable ;drawables ;drawables/end !find-record
+@find-gc ;gcs ;gcs/end !find-record
+@find-font ;fonts ;fonts/end !find-record
+@find-cursor ;cursors ;cursors/end !find-record
+
+@window-request ( -- ok )
+    #0004 RID DUP2 .id STZ2
+    DUP2 ORA ?{ POP2 #00 JMP2r }
+    find-window DUP2 .draw STZ2 ORA #00 NEQ JMP2r
+
+@drawable-request ( -- ok )
+    #0004 RID DUP2 .id STZ2
+    DUP2 ORA ?{ POP2 #00 JMP2r }
+    find-drawable DUP2 .draw STZ2 ORA #00 NEQ JMP2r
+
+@gc-request ( offset* -- ok )
+    RID DUP2 .id STZ2
+    DUP2 ORA ?{ POP2 #00 JMP2r }
+    find-gc DUP2 .gc STZ2 ORA #00 NEQ JMP2r
+
+@new-resource ( -- ok )
+    #0004 RID DUP2 .id STZ2
+    DUP2 #0100 LTH2 ?&bad
+    DUP2 #0200 LTH2 ?{ !&bad }
+    DUP2 find-drawable ORA ?&bad
+    DUP2 find-gc ORA ?&bad
+    DUP2 find-font ORA ?&bad
+    find-cursor ORA #00 EQU JMP2r
+    &bad POP2 #00 JMP2r
+
+@read-low ( addr* -- low* )
+    .little LDZ ?{ INC2 INC2 }
+    !read-short
+
+@read-high ( addr* -- high* )
+    .little LDZ ?{ !read-short }
+    INC2 INC2 !read-short
+
+@argument-list ( mask-addr* -- )
+    DUP2 read-low .mask-lo STZ2
+    DUP2 read-high .mask-hi STZ2 #0004 ADD2 .args STZ2
+JMP2r
+
+@consume-arg ( -- )
+    .args LDZ2 #0004 ADD2 .args STZ2 JMP2r
+
+@shift-mask ( -- )
+    .mask-lo LDZ2 #01 SFT2
+    .mask-hi LDZ2 DUP2 #0001 AND2 #f0 SFT2 ROT2 ORA2 .mask-lo STZ2
+    #01 SFT2 .mask-hi STZ2 INC2 .k STZ2 JMP2r
+
+@window-attributes ( mask-pointer* -- )
+    argument-list #0000 .k STZ2
+    &loop
+        .mask-lo LDZ2 .mask-hi LDZ2 ORA2 ORA ?{ JMP2r }
+        .mask-lo LDZ2 NIP #01 AND ?{ !&next }
+        .k LDZ2 #0001 EQU2 ?&background
+        .k LDZ2 #0003 EQU2 ?&border
+        .k LDZ2 #000b EQU2 ?&events
+        !&advance
+        &background .args LDZ2 read-low NIP #01 AND #0011 S8 !&advance
+        &border .args LDZ2 read-low NIP #01 AND #0018 S8 !&advance
+        &events .args LDZ2 read-low #0014 S16 .args LDZ2 read-high #0016 S16
+        &advance .args LDZ2 #0004 ADD2 .args STZ2
+        &next
+        .k LDZ2 shift-mask !&loop
+
+@create-window ( -- )
+    #001c check-value-list ?{ !bad-length }
+    new-resource ?{ !bad-id }
+    #0008 RID DUP2 .temp-a STZ2 ORA ?{ #0000 .id STZ2 !bad-window }
+    .temp-a LDZ2 find-window DUP2 .dest STZ2 ORA ?{ .temp-a LDZ2 .id STZ2 !bad-window }
+    #0001 R8 #01 GTH ?bad-match
+    #0016 R16 #0001 GTH2 ?bad-match
+    #0018 RID DUP2 #0000 EQU2 STH #0002 EQU2 STHr ORA ?{ !bad-match }
+    #0010 R16 DUP2 .w STZ2 #0140 within ?{ !bad-value }
+    #0012 R16 DUP2 .h STZ2 #00f0 within ?{ !bad-value }
+    #0014 R16 #00ff GTH2 ?bad-value
+    ;drawables/first
+    &available
+        DUP2 ;drawables/pixmaps LTH2 ?{ POP2 !bad-alloc }
+        LDA2k ORA ?&advance
+        DUP2 #001a ADD2 LDA2 .w LDZ2 LTH2 ?&advance
+        DUP2 #001c ADD2 LDA2 .h LDZ2 LTH2 ?&advance
+        .draw STZ2 !&allocated
+    &advance #0020 ADD2 !&available
+    &allocated
+    .id LDZ2 #0000 S16
+    .dest LDZ2 #0002 S16
+    #000c R16 #0004 S16 #000e R16 #0006 S16
+    .w LDZ2 #0008 S16 .h LDZ2 #000a S16
+    #0014 R16 NIP #0012 S8
+    #01 #0013 S8
+    ;request #001c ADD2 window-attributes
+    !clear-surface
+
+@check-value-list ( mask offset* -- ok )
+    DUP2 .args STZ2 ;request ADD2
+    DUP2 read-low SWP2 read-high
+    #0000
+    &low
+        OVR2 ORA ?{ !&high }
+        OVR2 #0001 AND2 ADD2 STH2 #01 SFT2 STH2r !&low
+    &high
+        NIP2
+    &upper
+        OVR2 ORA ?{ !&finish }
+        OVR2 #0001 AND2 ADD2 STH2 #01 SFT2 STH2r !&upper
+    &finish
+        NIP2 #20 SFT2 .args LDZ2 #0004 ADD2 ADD2 .have LDZ2 EQU2 JMP2r
+
+@clear-surface ( -- )
+    #000e D16 #000a D16 MUL2 #000c D16 SWP2 OVR2 ADD2 .end STZ2
+    #0011 D8 #00 SWP SUB .paper STZ
+    &loop
+        DUP2 .end LDZ2 LTH2 ?{ POP2 JMP2r }
+        DUP2 .paper LDZ ROT ROT STA INC2 !&loop
+
+@change-window ( -- )
+    #0008 check-value-list ?{ !bad-length }
+    window-request ?{ !bad-window }
+    ;request #0008 ADD2 window-attributes
+    #01 .dirty STZ JMP2r
+
+@window-attrs-reply ( -- )
+    window-request ?{ !bad-window }
+    #0003 reply-type
+    #0002 #0008 PID #0001 #000c P16 #0001 #0010 PID
+    #01 #0019 P8
+    #0010 D8 #10 SFT #001a P8
+    #0003 #001c PID
+    #0014 D16 #0020 PID #0014 D16 #0024 PID
+    #0016 D16 #0020 put-mask-high
+    #0016 D16 #0024 put-mask-high
+    ;reply #002c !send-bytes
+
+@put-mask-high ( word* offset* -- )
+    ;reply ADD2 .little LDZ ?{ !put-short }
+    INC2 INC2 !put-short
+
+@geometry ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0000 reply-type #01 #0001 P8 #0001 #0008 PID
+    #0004 D16 #000c P16 #0006 D16 #000e P16
+    #0008 D16 #0010 P16 #000a D16 #0012 P16
+    #00 #0012 D8 #0014 P16 !send-reply
+
+@map-window ( -- )
+    window-request ?{ !bad-window }
+    .draw LDZ2 ;drawables EQU2 ?{ #01 #0010 S8 #01 .dirty STZ expose }
+JMP2r
+
+@unmap-window ( -- )
+    window-request ?{ !bad-window }
+    .draw LDZ2 ;drawables EQU2 ?{ #00 #0010 S8 #01 .dirty STZ }
+JMP2r
+
+@map-subwindows ( -- )
+    window-request ?{ !bad-window }
+    .draw LDZ2 .temp-a STZ2
+    ;drawables/first &loop
+        DUP2 ;drawables/pixmaps LTH2 ?{ POP2 JMP2r }
+        DUP2 #0002 ADD2 LDA2 .temp-a LDZ2 EQU2 ?{
+            #0020 ADD2 !&loop
+        }
+        DUP2 .draw STZ2 #01 #0010 S8 #01 .dirty STZ expose
+        #0020 ADD2 !&loop
+
+@destroy-window ( -- )
+    window-request ?{ !bad-window }
+    .draw LDZ2 ;drawables EQU2 ?{ destroy-tree }
+JMP2r
+
+@destroy-tree ( -- )
+    .draw LDZ2
+    ;drawables/first
+    &loop
+        DUP2 ;drawables/pixmaps LTH2 ?{ POP2 !&remove }
+        OVR2 OVR2 #0002 ADD2 LDA2 EQU2
+        ?&child
+        #0020 ADD2 !&loop
+    &child
+        DUP2 .draw STZ2 destroy-tree
+        #0020 ADD2 !&loop
+    &remove
+        DUP2 .focus LDZ2 EQU2 ?{ !&erase }
+        ;drawables .focus STZ2
+    &erase
+        DUP2 .draw STZ2 clear-window-properties
+        #0000 #0000 S16 #0000 #0002 S16 #00 #0010 S8
+        #0000 #0014 S16 #0000 #0016 S16
+        #00 #0011 S8 #00 #0018 S8
+        POP2 #01 .dirty STZ JMP2r
+
+@expose ( -- )
+    #0014 D16 #8000 AND2 ORA ?{ JMP2r }
+    clear-reply #0c #0000 P8 #0000 D16 #0004 PID
+    #0008 D16 #000c P16 #000a D16 #000e P16 !send-reply
+
+@query-tree ( -- )
+    window-request ?{ !bad-window }
+    #0000 .i STZ2
+    ;drawables/first
+    &loop
+        DUP2 ;drawables/pixmaps LTH2 ?{ POP2 !&header }
+        DUP2 #0002 ADD2 LDA2 .draw LDZ2 EQU2 ?&list
+        #0020 ADD2 !&loop
+    &list
+        LDA2k .i LDZ2 #20 SFT2 ;extra ADD2
+        DUP2 #0000 SWP2 STA2
+        DUP2 INC2 INC2 #0000 SWP2 STA2 put-id
+        .i LDZ2 INC2 .i STZ2
+        #0020 ADD2 !&loop
+    &header
+        .i LDZ2 reply-type #0001 #0008 PID
+        #0002 D16 DUP2 ORA ?{ POP2 #0000 !&parent }
+        LDA2
+        &parent #000c PID
+        .i LDZ2 #0010 P16 send-reply
+        ;extra .i LDZ2 #20 SFT2 !send-bytes
+
+@configure ( -- )
+    window-request ?{ !bad-window }
+    .draw LDZ2 ;drawables NEQ2 ?{ JMP2r }
+    #0008 R16 DUP2 #007f GTH2 ?{ .mask-lo STZ2 !&ok } POP2 !bad-value
+    &ok
+    #0004 .i STZ2 ;request #000c ADD2 .args STZ2
+    &loop
+        .mask-lo LDZ2 ORA ?{ #01 .dirty STZ JMP2r }
+        .mask-lo LDZ2 NIP #01 AND ?&value
+        !&next
+    &value
+        .args LDZ2 read-low .temp-a STZ2
+        .i LDZ2 #0008 LTH2 ?&store
+        .i LDZ2 #0008 EQU2 ?&width
+        .i LDZ2 #000a EQU2 ?&height
+        .i LDZ2 #000c EQU2 ?&border
+        !&advance
+    &width
+        .temp-a LDZ2 #001a D16 within ?&extent !bad-value
+    &height
+        .temp-a LDZ2 #001c D16 within ?&extent !bad-value
+    &border
+        .temp-a LDZ2 DUP2 #00ff GTH2 ?{ NIP #0012 S8 !&advance }
+        POP2 !bad-value
+    &extent
+        .temp-a LDZ2 .i LDZ2 S16 clear-surface expose !&advance
+    &store .temp-a LDZ2 .i LDZ2 S16
+    &advance consume-arg
+    &next
+        .mask-lo LDZ2 #01 SFT2 .mask-lo STZ2
+        .i LDZ2 #0002 ADD2 .i STZ2 !&loop
+
+@within ( value* maximum* -- positive-and-in-range )
+    OVR2 ORA STH GTH2 #00 EQU STHr #00 NEQ AND JMP2r
+
+@create-pixmap ( -- )
+    new-resource ?{ !bad-id }
+    .id LDZ2 STH2
+    #0008 RID DUP2 .id STZ2
+    DUP2 ORA ?{ POP2 POP2r !bad-drawable }
+    find-drawable ORA ?{ POP2r !bad-drawable }
+    STH2r .id STZ2
+    #0001 R8 #01 NEQ ?bad-match
+    #000c R16 DUP2 .w STZ2 #0080 within ?{ !bad-value }
+    #000e R16 DUP2 .h STZ2 #0040 within ?{ !bad-value }
+    #0000 ;drawables/pixmaps ;drawables/end find-record
+    DUP2 .draw STZ2 ORA ?{ !bad-alloc }
+    .id LDZ2 #0000 S16
+    .w LDZ2 #0008 S16 .h LDZ2 #000a S16
+    #00 #0011 S8 #01 #0013 S8 !clear-surface
+
+@free-pixmap ( -- )
+    drawable-request ?{ #04 .id LDZ2 !error }
+    .draw LDZ2 ;drawables/pixmaps LTH2 ?&bad
+    #0000 #0000 S16 JMP2r
+    &bad #04 .id LDZ2 !error
+
+@create-gc ( -- )
+    #000c check-value-list ?{ !bad-length }
+    new-resource ?{ !bad-id }
+    .id LDZ2 STH2
+    #0008 RID DUP2 .id STZ2
+    DUP2 ORA ?{ POP2 POP2r !bad-drawable }
+    find-drawable ORA ?{ POP2r !bad-drawable }
+    STH2r .id STZ2
+    #0000 find-gc DUP2 .gc STZ2 ORA ?{ !bad-alloc }
+    .id LDZ2 #0000 GS16 #03 #0002 GS8 #01 #0003 GS8
+    #00 #0004 GS8 #01 #0005 GS8 #01 #0006 GS8 #ff #0007 GS8
+    ;request #000c ADD2 !gc-values
+
+@change-gc ( -- )
+    #0008 check-value-list ?{ !bad-length }
+    #0004 gc-request ?{ !bad-gc }
+    ;request #0008 ADD2 !gc-values
+
+@gc-values ( mask-pointer* -- )
+    argument-list #0000 .k STZ2
+    &loop
+        .mask-lo LDZ2 .mask-hi LDZ2 ORA2 ORA ?{ JMP2r }
+        .mask-lo LDZ2 NIP #01 AND ?{ !&next }
+        .k LDZ2 #0000 EQU2 ?&function
+        .k LDZ2 #0001 EQU2 ?&plane
+        .k LDZ2 #0002 EQU2 ?&ink
+        .k LDZ2 #0003 EQU2 ?&paper
+        .k LDZ2 #0010 EQU2 ?&exposures
+        .k LDZ2 #0013 EQU2 ?&clip-reset
+        !&advance
+        &function .args LDZ2 read-low NIP #0f AND #0002 GS8 !&advance
+        &plane .args LDZ2 read-low NIP #01 AND #0003 GS8 !&advance
+        &ink .args LDZ2 read-low NIP #01 AND #0004 GS8 !&advance
+        &paper .args LDZ2 read-low NIP #01 AND #0005 GS8 !&advance
+        &exposures .args LDZ2 read-low ORA #00 NEQ #0006 GS8 !&advance
+        &clip-reset .args LDZ2 read-low ORA ?&advance #ff #0007 GS8
+        &advance consume-arg
+        &next .k LDZ2 shift-mask !&loop
+
+@free-gc ( -- )
+    #0004 gc-request ?{ !bad-gc }
+    #0000 #0000 GS16 JMP2r
+
+@use-gc ( offset* -- plane )
+    gc-request ?{ bad-gc #00 JMP2r }
+    #0002 G8 .rop STZ #0004 G8 .ink STZ #0005 G8 .paper STZ #0007 G8 .clip-count STZ
+    #0003 G8 JMP2r
+
+@pixel-address ( -- address* mask )
+    .py LDZ2 #000e D16 MUL2 .px LDZ2 #03 SFT2 ADD2 #000c D16 ADD2
+    #80 .px LDZ2 NIP #07 AND SFT JMP2r
+
+@pixel-read ( -- color )
+    pixel-address STH LDA STHr AND #00 NEQ JMP2r
+
+@pixel-write ( color -- )
+    .color STZ
+    .px LDZ2 #0008 D16 LTH2 .py LDZ2 #000a D16 LTH2 AND ?{ JMP2r }
+    clip-pixel ?{ JMP2r }
+    pixel-address .glyph STZ .pixel-addr STZ2
+    .pixel-addr LDZ2 LDA .glyph LDZ AND #00 EQU
+    .color LDZ #00 EQU #10 SFT ORA
+    .rop LDZ SWP SFT #01 AND ?&set
+    .glyph LDZ #ff EOR .pixel-addr LDZ2 LDA AND .pixel-addr LDZ2 STA JMP2r
+    &set .glyph LDZ .pixel-addr LDZ2 LDA ORA .pixel-addr LDZ2 STA JMP2r
+
+@rect-fill ( -- )
+    .y0 LDZ2 .py STZ2
+    &rows
+        .py LDZ2 .y1 LDZ2 NEQ2 ?{ JMP2r }
+        .x0 LDZ2 .px STZ2
+        &cols
+            .px LDZ2 .x1 LDZ2 NEQ2 ?{ !&next }
+            .ink LDZ pixel-write
+            .px LDZ2 INC2 .px STZ2 !&cols
+        &next .py LDZ2 INC2 .py STZ2 !&rows
+
+@clip-axis ( position* extent* limit* -- start* end* )
+    .temp-b STZ2 .temp-a STZ2
+    DUP2 #8000 AND2 ORA ?&negative
+    DUP2 .temp-b LDZ2 LTH2 ?{ POP2 #0000 DUP2 JMP2r }
+    DUP2 DUP2 .temp-b LDZ2 SWP2 SUB2 .temp-a LDZ2 min2 ADD2 JMP2r
+    &negative
+        #0000 SWP2 SUB2
+        DUP2 .temp-a LDZ2 LTH2 ?{ POP2 #0000 DUP2 JMP2r }
+        .temp-a LDZ2 SWP2 SUB2 .temp-b LDZ2 min2 #0000 SWP2 JMP2r
+
+@min2 ( a* b* -- min* )
+    LTH2k ?{ NIP2 JMP2r }
+    POP2 JMP2r
+
+@poly-fill ( -- )
+    .have LDZ2 NIP #07 AND #04 NEQ ?bad-length
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #000c .i STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R16 .i LDZ2 #0004 ADD2 R16 #0008 D16 clip-axis .x1 STZ2 .x0 STZ2
+        .i LDZ2 INC2 INC2 R16 .i LDZ2 #0006 ADD2 R16 #000a D16 clip-axis .y1 STZ2 .y0 STZ2
+        rect-fill .i LDZ2 #0008 ADD2 .i STZ2 !&loop
+
+@clear-area ( -- )
+    window-request ?{ !bad-window }
+    #000c R16 DUP2 ORA ?{ POP2 #ffff }
+    #0008 R16 SWP2 #0008 D16 clip-axis .x1 STZ2 .x0 STZ2
+    #000e R16 DUP2 ORA ?{ POP2 #ffff }
+    #000a R16 SWP2 #000a D16 clip-axis .y1 STZ2 .y0 STZ2
+    #0011 D8 .ink STZ #03 .rop STZ #ff .clip-count STZ rect-fill #01 .dirty STZ
+    #0001 R8 ?expose JMP2r
+
+@poly-point ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #0000 .px STZ2 #0000 .py STZ2 #000c .i STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R16 .i LDZ2 INC2 INC2 R16
+        #0001 R8 ?&relative
+        !&store
+        &relative .py LDZ2 ADD2 SWP2 .px LDZ2 ADD2 SWP2
+        &store .py STZ2 .px STZ2
+        .ink LDZ pixel-write
+        .i LDZ2 #0004 ADD2 .i STZ2 !&loop
+
+@redraw ( -> )
+    .clock LDZ2 #0010 ADD2 .clock STZ2
+    .dirty LDZ ?{ BRK }
+    #00 .dirty STZ
+    ;drawables .draw STZ2 render-tree
+BRK
+
+@render-tree ( -- )
+    paint
+    .draw LDZ2 ;drawables/first
+    &children
+        DUP2 ;drawables/pixmaps LTH2 ?{ POP2 POP2 JMP2r }
+        OVR2 OVR2 #0002 ADD2 LDA2 EQU2
+        STH DUP2 #0010 ADD2 LDA STHr AND ?&child
+        #0020 ADD2 !&children
+    &child
+        DUP2 .draw STZ2 render-tree
+        #0020 ADD2 !&children
+
+@origin ( drawable* -- x* y* )
+    #0000 .ox STZ2 #0000 .oy STZ2
+    &loop
+        DUP2 #0002 ADD2 LDA2 ORA ?{ POP2 .ox LDZ2 .oy LDZ2 JMP2r }
+        DUP2 #0012 ADD2 LDA #00 SWP .temp-c STZ2
+        DUP2 #0004 ADD2 LDA2 .temp-c LDZ2 ADD2 .ox LDZ2 ADD2 .ox STZ2
+        DUP2 #0006 ADD2 LDA2 .temp-c LDZ2 ADD2 .oy LDZ2 ADD2 .oy STZ2
+        #0002 ADD2 LDA2 !&loop
+
+@paint ( -- )
+    .draw LDZ2 origin POP2 POP2
+    .ox LDZ2 #0008 D16 #0140 clip-axis .x1 STZ2 .x0 STZ2
+    .oy LDZ2 #000a D16 #00f0 clip-axis .y1 STZ2 .y0 STZ2
+    .draw LDZ2 clip-parents
+    .x0 LDZ2 .x1 LDZ2 LTH2 .y0 LDZ2 .y1 LDZ2 LTH2 AND ?{ JMP2r }
+    #01 .Screen/auto DEO
+    .y0 LDZ2 .sy STZ2
+    &rows
+        .sy LDZ2 DUP2 .Screen/y DEO2 .oy LDZ2 SUB2 .py STZ2
+        .x0 LDZ2 DUP2 .Screen/x DEO2 .ox LDZ2 SUB2 .px STZ2
+        .x0 LDZ2 .x1 LDZ2
+        &cols
+            pixel-read .Screen/pixel DEO
+            .px LDZ2 INC2 .px STZ2
+            SWP2 INC2 SWP2 LTH2k ?&cols
+        POP2 POP2
+        .sy LDZ2 INC2 DUP2 .sy STZ2 .y1 LDZ2 LTH2 ?&rows
+    #00 .Screen/auto DEO JMP2r
+
+@clip-parents ( child* -- )
+    .ox LDZ2 .sx STZ2 .oy LDZ2 .sy STZ2
+    &parent
+        DUP2 #0002 ADD2 LDA2 DUP2 ORA ?{ POP2 POP2 JMP2r }
+        STH2
+        DUP2 #0012 ADD2 LDA #00 SWP .temp-c STZ2
+        DUP2 #0004 ADD2 LDA2 .temp-c LDZ2 ADD2 .sx LDZ2 SWP2 SUB2 .sx STZ2
+        #0006 ADD2 LDA2 .temp-c LDZ2 ADD2 .sy LDZ2 SWP2 SUB2 .sy STZ2
+        STH2r
+        .sx LDZ2 OVR2 #0008 ADD2 LDA2 #0140 clip-axis
+        .x1 LDZ2 min2 .x1 STZ2 .x0 LDZ2 max2 .x0 STZ2
+        .sy LDZ2 OVR2 #000a ADD2 LDA2 #00f0 clip-axis
+        .y1 LDZ2 min2 .y1 STZ2 .y0 LDZ2 max2 .y0 STZ2
+        !&parent
+
+@max2 ( a* b* -- max* )
+    GTH2k ?{ NIP2 JMP2r }
+    POP2 JMP2r
+
+@image-text ( -- )
+    #0001 R8 #00 SWP pad4 #0010 ADD2 .have LDZ2 NEQ2 ?bad-length
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #03 .rop STZ
+    #000c R16 .sx STZ2 #000e R16 #0007 SUB2 .sy STZ2
+    #0010 .i STZ2 #0001 R8 #00 SWP #0010 ADD2 .j STZ2
+    &text
+        .i LDZ2 .j LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R8 glyph-char
+        .i LDZ2 INC2 .i STZ2 !&text
+
+@poly-text ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #000c R16 .sx STZ2 #000e R16 #0007 SUB2 .sy STZ2
+    #80 .paper STZ
+    #0010 .i STZ2
+    &item
+        .i LDZ2 INC2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R8 DUP #ff EQU ?&font
+        #00 SWP .i LDZ2 #0002 ADD2 DUP2 .j STZ2 ADD2 DUP2 .have LDZ2 GTH2 ?&short
+        .k STZ2
+        .i LDZ2 INC2 R8 sign-extend .sx LDZ2 ADD2 .sx STZ2
+        &text
+            .j LDZ2 .k LDZ2 LTH2 ?{ .k LDZ2 .i STZ2 !&item }
+            .j LDZ2 R8 glyph-char
+            .j LDZ2 INC2 .j STZ2 !&text
+    &font
+        POP .i LDZ2 #0005 ADD2 DUP2 .have LDZ2 GTH2 ?&short
+        .i STZ2 !&item
+    &short POP2 !bad-length
+
+@sign-extend ( byte -- short* )
+    DUP #7f GTH #00 SWP SUB SWP JMP2r
+
+@glyph-char ( char -- )
+    DUP #20 LTH OVR #7f GTH ORA ?{ !&range } POP #3f
+    &range #20 SUB #00 SWP #30 SFT2 ;font ADD2 .scan STZ2
+    .sy LDZ2 .py STZ2
+    &row
+        .scan LDZ2 LDA .line-err STZ
+        .sx LDZ2 .px STZ2
+        &dot
+            .line-err LDZ #80 AND ?&fore
+            .paper LDZ DUP #80 EQU ?{ pixel-write !&next } POP !&next
+            &fore .ink LDZ pixel-write
+            &next
+            .line-err LDZ #10 SFT .line-err STZ
+            .px LDZ2 INC2 DUP2 .px STZ2 .sx LDZ2 #0008 ADD2 NEQ2 ?&dot
+        .scan LDZ2 INC2 .scan STZ2
+        .py LDZ2 INC2 DUP2 .py STZ2 .sy LDZ2 #0008 ADD2 NEQ2 ?&row
+    .sx LDZ2 #0008 ADD2 .sx STZ2 JMP2r
+
+@on-key ( -> )
+    .ready LDZ ?{ BRK }
+    .Controller/key DEI DUP ?{ POP BRK }
+    #08 ADD .detail STZ
+    .focus LDZ2 .draw STZ2
+    #02 .event-code STZ #0001 input-event
+    .focus LDZ2 .draw STZ2
+    #03 .event-code STZ #0002 input-event
+BRK
+
+@on-mouse ( -> )
+    .ready LDZ ?{ BRK }
+    .Mouse/x DEI2 .mouse-x STZ2 .Mouse/y DEI2 .mouse-y STZ2
+    .Mouse/state DEI #07 AND DUP .buttons LDZ EOR DUP ?&changed
+    POP POP
+    hit-window .draw STZ2 #00 .detail STZ
+    #06 .event-code STZ #0040 input-event BRK
+    &changed
+        DUP #01 AND ?&left
+        #02 AND ?&middle
+        #03 #04 !&button
+        &left POP #01 #01 !&button
+        &middle #02 #02
+        &button ( new detail bit )
+        STH .detail STZ DUP STHr AND ?&press
+        STH hit-window .draw STZ2 #05 .event-code STZ #0008 input-event
+        STHr .buttons STZ BRK
+        &press
+        STH hit-window DUP2 .focus STZ2 .draw STZ2
+        #04 .event-code STZ #0004 input-event STHr .buttons STZ
+BRK
+
+@hit-window ( -- ptr* )
+    ;drawables/pixmaps #0020 SUB2
+    &check
+        DUP2 ;drawables GTH2 ?{ JMP2r }
+        DUP2 .draw STZ2 #0010 D8 ?&bounds
+        !&previous
+        &bounds
+            DUP2 visible ?{ !&previous }
+            DUP2 origin .mouse-y LDZ2 SWP2 SUB2 #000a D16 LTH2
+            STH .mouse-x LDZ2 SWP2 SUB2 #0008 D16 LTH2 STHr AND ?&hit
+        &previous #0020 SUB2 !&check
+        &hit JMP2r
+
+@visible ( window* -- bool )
+    &parent
+        DUP2 ;drawables EQU2 ?&yes
+        DUP2 #0010 ADD2 LDA ?{ POP2 #00 JMP2r }
+        #0002 ADD2 LDA2 !&parent
+    &yes POP2 #01 JMP2r
+
+@input-event ( mask* -- )
+    .mask-lo STZ2
+    &search
+        .draw LDZ2 ORA ?{ JMP2r }
+        #0014 D16 .mask-lo LDZ2 AND2 ORA ?&emit
+        #0002 D16 .draw STZ2 !&search
+    &emit
+        clear-reply .event-code LDZ #0000 P8 .detail LDZ #0001 P8
+        .clock LDZ2 #0004 PID #0001 #0008 PID #0000 D16 #000c PID
+        .mouse-x LDZ2 #0014 P16 .mouse-y LDZ2 #0016 P16
+        .draw LDZ2 origin
+        .mouse-y LDZ2 SWP2 SUB2 #001a P16
+        .mouse-x LDZ2 SWP2 SUB2 #0018 P16
+        button-state #001c P16 #01 #001e P8 !send-reply
+
+@button-state
+    #00 .buttons LDZ SWP JMP2r
+
+@query-pointer ( -- )
+    window-request ?{ !bad-window }
+    #0000 reply-type #01 #0001 P8 #0001 #0008 PID
+    .mouse-x LDZ2 #0010 P16 .mouse-y LDZ2 #0012 P16
+    .draw LDZ2 origin
+    .mouse-y LDZ2 SWP2 SUB2 #0016 P16 .mouse-x LDZ2 SWP2 SUB2 #0014 P16
+    button-state #0018 P16 !send-reply
+
+@get-focus ( -- )
+    #0000 reply-type
+    .focus LDZ2 DUP2 ORA ?{ POP2 #0000 !&store } LDA2
+    &store #0008 PID !send-reply
+
+@set-focus ( -- )
+    #0004 RID DUP2 .id STZ2 DUP2 ORA ?{ .focus STZ2 JMP2r }
+    find-window DUP2 ORA ?{ POP2 !bad-window }
+    .focus STZ2 JMP2r
+
+@translate ( -- )
+    window-request ?{ !bad-window }
+    #0008 RID DUP2 .id STZ2 DUP2 ORA ?{ POP2 !bad-window }
+    find-window DUP2 ORA ?{ POP2 !bad-window }
+    origin .temp-b STZ2 .temp-a STZ2
+    .draw LDZ2 origin
+    .temp-b LDZ2 SUB2 #000e R16 ADD2 .y0 STZ2
+    .temp-a LDZ2 SUB2 #000c R16 ADD2 .x0 STZ2
+    #0000 reply-type #01 #0001 P8
+    .x0 LDZ2 #000c P16 .y0 LDZ2 #000e P16 !send-reply
+
+@get-keymap ( -- )
+    #0004 R8 #00 SWP .i STZ2 #0005 R8 #00 SWP DUP2 .i LDZ2 ADD2 .j STZ2
+    .j LDZ2 #0088 GTH2 ?&bad
+    reply-type #01 #0001 P8 send-reply
+    &loop
+        .i LDZ2 .j LDZ2 LTH2 ?{ JMP2r }
+        .i LDZ2 #0008 SUB2
+        DUP2 #0020 LTH2 ?&special
+        !&keysym
+        &special
+            DUP2 #0008 EQU2 ?&backspace
+            DUP2 #0009 EQU2 ?&tab
+            DUP2 #000a EQU2 ?&return
+            DUP2 #001b EQU2 ?&escape
+            POP2 #0000 !&keysym
+            &backspace POP2 #ff08 !&keysym
+            &tab POP2 #ff09 !&keysym
+            &return POP2 #ff0d !&keysym
+            &escape POP2 #ff1b
+        &keysym
+        #0000 ;extra STA2 #0000 ;extra INC2 INC2 STA2
+        ;extra put-id ;extra #0004 send-bytes
+        .i LDZ2 INC2 .i STZ2 !&loop
+    &bad POP2 !bad-value
+
+@get-modifiers
+    #0000 reply-type !send-reply
+
+@get-pointer-map
+    #0001 reply-type #03 #0001 P8 send-reply
+    ;button-map #0004 !send-bytes
+
+@best-size
+    #0000 reply-type #0008 R16 #0008 P16 #000a R16 #000a P16 !send-reply
+
+@get-selection #0000 reply-type !send-reply
+
+@open-font ( -- )
+    new-resource ?{ !bad-id }
+    #0000 find-font DUP2 ORA ?{ POP2 !bad-alloc }
+    .id LDZ2 SWP2 STA2 JMP2r
+
+@close-font ( -- )
+    #0004 RID DUP2 ORA ?{ POP2 !&invalid }
+    find-font DUP2 ORA ?{ POP2 !&invalid }
+    #0000 SWP2 STA2 JMP2r
+    &invalid #07 #0004 RID !error
+
+@create-glyph-cursor ( -- )
+    new-resource ?{ !bad-id }
+    #0000 find-cursor DUP2 ORA ?{ POP2 !bad-alloc }
+    .id LDZ2 SWP2 STA2 JMP2r
+
+@free-cursor ( -- )
+    #0004 RID DUP2 ORA ?{ POP2 !&invalid }
+    find-cursor DUP2 ORA ?{ POP2 !&invalid }
+    #0000 SWP2 STA2 JMP2r
+    &invalid #06 #0004 RID !error
+
+@query-font ( -- )
+    #0004 RID DUP2 ORA ?{ POP2 #07 #0000 !error }
+    DUP2 find-font ORA ?&report
+    find-gc ORA ?{ #07 #0004 RID !error }
+    !&metrics
+    &report POP2
+    &metrics
+        #0007 reply-type font-metrics
+        ;reply #003c !send-bytes
+
+@font-metrics ( -- )
+    #0008 #000a P16 #0008 #000c P16 #0007 #000e P16 #0001 #0010 P16
+    #0008 #001a P16 #0008 #001c P16 #0007 #001e P16 #0001 #0020 P16
+    #0020 #0028 P16 #007f #002a P16 #003f #002c P16
+    #01 #0033 P8 #0007 #0034 P16 #0001 #0036 P16 JMP2r
+
+@text-extents ( -- )
+    #0000 reply-type
+    #0007 #0008 P16 #0001 #000a P16 #0007 #000c P16 #0001 #000e P16
+    .have LDZ2 #0008 SUB2 #01 SFT2 #00 #0001 R8 SUB2 #30 SFT2
+    DUP2 #0010 PID #0018 PID !send-reply
+
+@list-fonts ( -- )
+    #0002 reply-type #0001 #0008 P16 send-reply
+    ;fixed-name #0008 !send-bytes
+
+@list-fonts-info ( -- )
+    #0004 R16 ORA ?{ !&end }
+    ;font-name/end ;font-name SUB2 pad4 #02 SFT2 #0007 ADD2 reply-type font-metrics
+    ;font-name/end ;font-name SUB2 NIP #0001 P8
+    ;reply #003c send-bytes
+    ;font-name ;font-name/end ;font-name SUB2 DUP2 STH2 send-bytes
+    STH2r send-zero-pad
+    &end #0007 reply-type ;reply #003c !send-bytes
+
+@alloc-color ( -- )
+    #0004 RID #0003 NEQ2 ?&invalid
+    #000a R16 #8000 LTH2 ?{ #01 !&reply } #00
+    &reply
+        DUP .color STZ
+        #0000 reply-type #00 SWP #0010 PID
+        .color LDZ DUP #10 SFT ORA #00 SWP
+        .color LDZ ?{ POP2 #0000 !&rgb } POP2 #ffff
+        &rgb DUP2 #0008 P16 DUP2 #000a P16 #000c P16 !send-reply
+    &invalid #0c #0004 RID !error
+
+@named-color ( -- )
+    #0004 RID #0003 NEQ2 ?alloc-color/invalid
+    #000c R8 DUP #77 EQU SWP #57 EQU ORA .color STZ
+    #0000 reply-type
+    .op LDZ #55 EQU ?&allocate
+    #0008 !&fields
+    &allocate #00 .color LDZ #0008 PID #000c
+    &fields .i STZ2
+    .color LDZ ?{ #0000 !&values } #ffff
+    &values
+        DUP2 .i LDZ2 P16 .i LDZ2 INC2 INC2 DUP2 .i STZ2 #0018 LTH2 ?&values
+    POP2 !send-reply
+
+@intern-atom ( -- )
+    #0004 R16 DUP2 #001f within ?{ POP2 !bad-value }
+    DUP2 pad4 #0008 ADD2 .have LDZ2 NEQ2 ?&short
+    .w STZ2
+    #0001 .i STZ2
+    &test
+        .i LDZ2 #00 .atom-count LDZ #0044 ADD2 GTH2 ?&new
+        .i LDZ2 atom-address
+        LDAk #00 SWP .w LDZ2 EQU2 ?&same-length
+        POP2 !&next
+    &same-length
+        INC2 .temp-a STZ2 #0000 .j STZ2
+        &compare
+            .j LDZ2 .w LDZ2 LTH2 ?{ !&found }
+            .j LDZ2 DUP2 #0008 ADD2 R8 STH
+            .temp-a LDZ2 ADD2 LDA STHr NEQ ?&next
+            .j LDZ2 INC2 .j STZ2 !&compare
+    &next .i LDZ2 INC2 .i STZ2 !&test
+    &new
+        #0001 R8 ?&none
+        .atom-count LDZ #10 LTH ?{ !bad-alloc }
+        .atom-count LDZ INC .atom-count STZ
+        .i LDZ2 atom-address .temp-a STZ2 .w LDZ2 NIP .temp-a LDZ2 STA
+        #0000 .j STZ2
+        &copy
+            .j LDZ2 .w LDZ2 LTH2 ?{ !&found }
+            .j LDZ2 DUP2 #0008 ADD2 R8 STH
+            .temp-a LDZ2 ADD2 INC2 STHr ROT ROT STA
+            .j LDZ2 INC2 .j STZ2 !&copy
+    &found #0000 reply-type .i LDZ2 #0008 PID !send-reply
+    &none !reply-empty
+    &short POP2 !bad-length
+
+@atom-address ( atom* -- address* )
+    DUP2 #0045 LTH2 ?&predefined
+    #0045 SUB2 #50 SFT2 ;user-atoms ADD2 JMP2r
+    &predefined #10 SFT2 ;atom-table ADD2 LDA2 JMP2r
+
+@get-atom-name ( -- )
+    #0004 RID DUP2 ORA ?&valid
+    !&invalid
+    &valid DUP2 #00 .atom-count LDZ #0044 ADD2 GTH2 ?&invalid
+    atom-address LDAk #00 SWP .w STZ2 INC2 .temp-a STZ2
+    .w LDZ2 pad4 #02 SFT2 reply-type .w LDZ2 #0008 P16 send-reply
+    .temp-a LDZ2 .w LDZ2 send-bytes .w LDZ2 !send-zero-pad
+    &invalid #05 ROT ROT !error
+
+@image-stride ( width* -- bytes* )
+    #001f ADD2 #05 SFT2 #20 SFT2 JMP2r
+
+@put-image ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0001 R8 DUP .format STZ #02 GTH ?bad-value
+    #0015 R8 #01 NEQ ?bad-match
+    #000c R16 DUP2 .w STZ2 #0140 within ?{ !bad-value }
+    #000e R16 DUP2 .h STZ2 #00f0 within ?{ !bad-value }
+    #0014 R8 DUP #1f GTH ?&bad-pad
+    DUP #00 NEQ .format LDZ #02 EQU AND ?&bad-pad
+    #00 SWP .temp-b STZ2
+    .w LDZ2 .temp-b LDZ2 ADD2 image-stride DUP2 .img-stride STZ2
+    .h LDZ2 MUL2 #0018 ADD2 .have LDZ2 NEQ2 ?bad-length
+    #0008 use-gc ?{ JMP2r }
+    #0010 R16 .x0 STZ2 #0012 R16 .y0 STZ2
+    #0000 .i STZ2
+    &rows
+        .i LDZ2 DUP2 .y0 LDZ2 ADD2 .py STZ2
+        .img-stride LDZ2 MUL2 ;request #0018 ADD2 ADD2 .img-base STZ2
+        #0000 .j STZ2
+        &cols
+            .j LDZ2 DUP2 .x0 LDZ2 ADD2 .px STZ2
+            .temp-b LDZ2 ADD2 DUP2 #03 SFT2 .img-base LDZ2 ADD2 LDA STH
+            NIP #07 AND STHr SWP SFT #01 AND
+            .format LDZ ?&write
+            ?&one .paper LDZ !&write
+            &one .ink LDZ
+            &write pixel-write
+            .j LDZ2 INC2 DUP2 .j STZ2 .w LDZ2 LTH2 ?&cols
+        .i LDZ2 INC2 DUP2 .i STZ2 .h LDZ2 LTH2 ?&rows
+    #01 .dirty STZ JMP2r
+    &bad-pad POP !bad-value
+
+@get-image ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0001 R8 DUP .format STZ DUP #01 EQU SWP #02 EQU ORA ?{ !bad-value }
+    #0008 R16 DUP2 .x0 STZ2 #0008 D16 LTH2 ?{ !bad-match }
+    #000a R16 DUP2 .y0 STZ2 #000a D16 LTH2 ?{ !bad-match }
+    #000c R16 DUP2 .w STZ2 #0008 D16 .x0 LDZ2 SUB2 within ?{ !bad-match }
+    #000e R16 DUP2 .h STZ2 #000a D16 .y0 LDZ2 SUB2 within ?{ !bad-match }
+    #0010 RID NIP #01 AND .ink STZ
+    .ink LDZ #00 EQU .format LDZ #01 EQU AND ?&no-plane
+    .w LDZ2 image-stride DUP2 .img-stride STZ2 .h LDZ2 MUL2 #02 SFT2 !&header
+    &no-plane #0000 .img-stride STZ2 #0000
+    &header reply-type #01 #0001 P8
+    .draw LDZ2 ;drawables/pixmaps LTH2 ?{ !&send } #0002 #0008 PID
+    &send send-reply
+    .img-stride LDZ2 ORA ?{ JMP2r }
+    #0000 .i STZ2
+    &rows
+        .i LDZ2 .y0 LDZ2 ADD2 .py STZ2 .x0 LDZ2 .px STZ2
+        #0000 .j STZ2
+        &byte
+            #00 .color STZ #00 .k STZ
+            &bit
+                .j LDZ2 .w LDZ2 LTH2 .ink LDZ AND ?&read
+                !&next
+                &read
+                    pixel-read .k LDZ #40 SFT SFT .color LDZ ORA .color STZ
+                &next
+                .px LDZ2 INC2 .px STZ2 .j LDZ2 INC2 .j STZ2
+                .k LDZ INC DUP .k STZ #08 LTH ?&bit
+            .color LDZ .Console/write DEO
+            .j LDZ2 #03 SFT2 .img-stride LDZ2 LTH2 ?&byte
+        .i LDZ2 INC2 DUP2 .i STZ2 .h LDZ2 LTH2 ?&rows
+    JMP2r
+
+@copy-area ( -- )
+    drawable-request ?{ !bad-drawable }
+    .draw LDZ2 .src STZ2
+    #0008 RID DUP2 .id STZ2 DUP2 ORA ?{ POP2 !bad-drawable }
+    find-drawable DUP2 .dest STZ2 ORA ?{ !bad-drawable }
+    #000c use-gc ?{ JMP2r }
+    #0018 R16 DUP2 .w STZ2 #0140 within ?{ !bad-value }
+    #001a R16 DUP2 .h STZ2 #00f0 within ?{ !bad-value }
+    #0010 R16 .sx STZ2 #0012 R16 .sy STZ2
+    #0014 R16 .x0 STZ2 #0016 R16 .y0 STZ2
+    #0000 .i STZ2
+    &rows
+        #0000 .j STZ2
+        &cols
+            .src LDZ2 .draw STZ2
+            .j LDZ2 .src LDZ2 .dest LDZ2 EQU2 .x0 LDZ2 .sx LDZ2 GTH2 AND ?{
+                !&set-x
+            }
+            .w LDZ2 #0001 SUB2 SWP2 SUB2
+            &set-x DUP2 .x1 STZ2 .sx LDZ2 ADD2 .px STZ2
+            .i LDZ2 .src LDZ2 .dest LDZ2 EQU2 .y0 LDZ2 .sy LDZ2 GTH2 AND ?{
+                !&set-y
+            }
+            .h LDZ2 #0001 SUB2 SWP2 SUB2
+            &set-y DUP2 .y1 STZ2 .sy LDZ2 ADD2 .py STZ2
+            .px LDZ2 #0008 D16 LTH2 .py LDZ2 #000a D16 LTH2 AND ?&in
+            !&next
+            &in
+                pixel-read .dest LDZ2 .draw STZ2
+                .x1 LDZ2 .x0 LDZ2 ADD2 .px STZ2 .y1 LDZ2 .y0 LDZ2 ADD2 .py STZ2 pixel-write
+            &next .j LDZ2 INC2 DUP2 .j STZ2 .w LDZ2 LTH2 ?&cols
+        .i LDZ2 INC2 DUP2 .i STZ2 .h LDZ2 LTH2 ?&rows
+    #01 .dirty STZ #0006 G8 ?&event JMP2r
+    &event
+        clear-reply #0e #0000 P8 #0008 RID #0004 PID #3e #000a P8 !send-reply
+
+@find-property ( -- ptr* )
+    #0008 RID .temp-c STZ2
+    ;properties
+    &loop
+        DUP2 ;properties/end LTH2 ?{ POP2 #0000 JMP2r }
+        LDA2k #0000 D16 EQU2 STH
+        DUP2 INC2 INC2 LDA2 .temp-c LDZ2 EQU2 STHr AND ?&found
+        #0080 ADD2 !&loop
+    &found JMP2r
+
+@change-property ( -- )
+    window-request ?{ !bad-window }
+    #0001 R8 ?bad-match
+    #0010 R8 DUP #08 EQU OVR #10 EQU ORA OVR #20 EQU ORA ?{ POP !bad-value }
+    DUP .format STZ #03 SFT #00 SWP
+    #0014 RID DUP2 #0074 GTH2 ?&large
+    MUL2 DUP2 .w STZ2
+    DUP2 #0074 GTH2 ?&size
+    pad4 #0018 ADD2 .have LDZ2 NEQ2 ?bad-length
+    find-property DUP2 ORA ?&store
+    POP2 ;properties
+    &free
+        DUP2 ;properties/end LTH2 ?{ POP2 !bad-alloc }
+        LDA2k ORA ?{ !&store }
+        #0080 ADD2 !&free
+    &store
+        .prop STZ2
+        #0000 D16 .prop LDZ2 STA2
+        .temp-c LDZ2 .prop LDZ2 #0002 ADD2 STA2
+        #000c RID .prop LDZ2 #0004 ADD2 STA2
+        .w LDZ2 .prop LDZ2 #0006 ADD2 STA2
+        .format LDZ .prop LDZ2 #0008 ADD2 STA
+        #0000 .i STZ2
+        &copy
+            .i LDZ2 .w LDZ2 LTH2 ?{ JMP2r }
+            .i LDZ2 #0018 ADD2 R8 .prop LDZ2 #000c ADD2 .i LDZ2 ADD2 STA
+            .i LDZ2 INC2 .i STZ2 !&copy
+    &large POP2
+    &size POP2 !bad-alloc
+
+@delete-property ( -- )
+    window-request ?{ !bad-window }
+    find-property DUP2 ORA ?{ POP2 JMP2r }
+    #0000 SWP2 STA2 JMP2r
+
+@get-property ( -- )
+    window-request ?{ !bad-window }
+    find-property DUP2 .prop STZ2 ORA ?{ !reply-empty }
+    .prop LDZ2 #0004 ADD2 LDA2 .temp-a STZ2
+    .prop LDZ2 #0006 ADD2 LDA2 .w STZ2
+    #000c RID DUP2 ORA ?&type
+    POP2 !&request
+    &type .temp-a LDZ2 EQU2 ?&request
+        #0000 reply-type .temp-a LDZ2 #0008 PID .w LDZ2 #000c PID
+        .prop LDZ2 #0008 ADD2 LDA #0001 P8 !send-reply
+    &request
+        #0010 RID DUP2 #001d GTH2 ?&offset
+        #20 SFT2 DUP2 .temp-b STZ2 .w LDZ2 GTH2 ?bad-value
+        .w LDZ2 .temp-b LDZ2 SUB2 .w STZ2
+        #0014 RID DUP2 #001d GTH2 ?{ #20 SFT2 !&limit } POP2 #0074
+        &limit .w LDZ2 min2 .h STZ2
+        .h LDZ2 pad4 #02 SFT2 reply-type
+        .prop LDZ2 #0008 ADD2 LDA DUP #0001 P8 #03 SFT #00 SWP
+        .h LDZ2 SWP2 DIV2 #0010 PID
+        .temp-a LDZ2 #0008 PID .w LDZ2 .h LDZ2 SUB2 #000c PID send-reply
+        .prop LDZ2 #000c ADD2 .temp-b LDZ2 ADD2 .h LDZ2 send-bytes
+        .h LDZ2 send-zero-pad
+        #0001 R8 .h LDZ2 .w LDZ2 EQU2 AND ?{
+            JMP2r
+        }
+        #0000 .prop LDZ2 STA2 JMP2r
+    &offset POP2 !bad-value
+
+@list-properties ( -- )
+    window-request ?{ !bad-window }
+    #0000 .i STZ2
+    ;properties
+    &loop
+        DUP2 ;properties/end LTH2 ?{ POP2 !&header }
+        LDA2k #0000 D16 EQU2 ?&found
+        #0080 ADD2 !&loop
+    &found
+        DUP2 INC2 INC2 LDA2 .i LDZ2 #20 SFT2 ;extra ADD2
+        DUP2 #0000 SWP2 STA2 DUP2 INC2 INC2 #0000 SWP2 STA2 put-id
+        .i LDZ2 INC2 .i STZ2
+        #0080 ADD2 !&loop
+    &header
+        .i LDZ2 reply-type .i LDZ2 #0008 P16 send-reply
+        ;extra .i LDZ2 #20 SFT2 !send-bytes
+
+@clear-window-properties ( -- )
+    ;properties
+    &loop
+        DUP2 ;properties/end LTH2 ?{ POP2 JMP2r }
+        LDA2k #0000 D16 EQU2 ?{ !&next }
+        DUP2 #0000 SWP2 STA2
+        &next #0080 ADD2 !&loop
+
+@set-clip ( -- )
+    .have LDZ2 NIP #07 AND #04 NEQ ?bad-length
+    #0004 gc-request ?{ !bad-gc }
+    .have LDZ2 #000c SUB2 #03 SFT2 DUP2 #0002 GTH2 ?&many
+    NIP DUP #0007 GS8
+    #0008 R16 .ox STZ2 #000a R16 .oy STZ2
+    #000c .i STZ2 #0008 .j STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ POP JMP2r }
+        .i LDZ2 R16 .ox LDZ2 ADD2 .i LDZ2 #0004 ADD2 R16 #0140 clip-axis
+        .j LDZ2 #0004 ADD2 GS16 .j LDZ2 GS16
+        .i LDZ2 INC2 INC2 R16 .oy LDZ2 ADD2 .i LDZ2 #0006 ADD2 R16 #00f0 clip-axis
+        .j LDZ2 #0006 ADD2 GS16 .j LDZ2 INC2 INC2 GS16
+        .i LDZ2 #0008 ADD2 .i STZ2 .j LDZ2 #0008 ADD2 .j STZ2 !&loop
+    &many POP2 !bad-alloc
+
+@clip-pixel ( -- ok )
+    .clip-count LDZ #ff EQU ?&yes
+    #0008
+    &rect
+        DUP2 #0008 SUB2 #03 SFT2 NIP .clip-count LDZ LTH ?{ POP2 #00 JMP2r }
+        DUP2 G16 .px LDZ2 GTH2 #00 EQU STH
+        DUP2 INC2 INC2 G16 .py LDZ2 GTH2 #00 EQU STH
+        DUP2 #0004 ADD2 G16 .px LDZ2 GTH2 STH
+        DUP2 #0006 ADD2 G16 .py LDZ2 GTH2 STHr AND STHr AND STHr AND ?&hit
+        #0008 ADD2 !&rect
+    &hit POP2
+    &yes #01 JMP2r
+
+@poly-line ( -- )
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    .have LDZ2 #0014 LTH2 ?{ !&begin } JMP2r
+    &begin
+        #000c R16 .x0 STZ2 #000e R16 .y0 STZ2 #0010 .i STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R16 .i LDZ2 INC2 INC2 R16
+        #0001 R8 ?&relative
+        !&store
+        &relative .y0 LDZ2 ADD2 SWP2 .x0 LDZ2 ADD2 SWP2
+        &store .y1 STZ2 .x1 STZ2
+        .x0 LDZ2 .y0 LDZ2 .x1 LDZ2 .y1 LDZ2 line
+        .x1 LDZ2 .x0 STZ2 .y1 LDZ2 .y0 STZ2
+        .i LDZ2 #0004 ADD2 .i STZ2 !&loop
+
+@poly-segment ( -- )
+    .have LDZ2 NIP #07 AND #04 NEQ ?bad-length
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #000c .i STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R16 .i LDZ2 INC2 INC2 R16
+        .i LDZ2 #0004 ADD2 R16 .i LDZ2 #0006 ADD2 R16 line
+        .i LDZ2 #0008 ADD2 .i STZ2 !&loop
+
+@poly-rectangle ( -- )
+    .have LDZ2 NIP #07 AND #04 NEQ ?bad-length
+    drawable-request ?{ !bad-drawable }
+    #0008 use-gc ?{ JMP2r }
+    #000c .i STZ2
+    &loop
+        .i LDZ2 .have LDZ2 LTH2 ?{ #01 .dirty STZ JMP2r }
+        .i LDZ2 R16 DUP2 .x0 STZ2 .i LDZ2 #0004 ADD2 R16 DUP2 .w STZ2 ADD2 .x1 STZ2
+        .i LDZ2 INC2 INC2 R16 DUP2 .y0 STZ2 .i LDZ2 #0006 ADD2 R16 DUP2 .h STZ2 ADD2 .y1 STZ2
+        .x0 LDZ2 .y0 LDZ2 .x1 LDZ2 .y0 LDZ2 line
+        .h LDZ2 ORA ?{ !&next }
+        .x0 LDZ2 .y1 LDZ2 .x1 LDZ2 .y1 LDZ2 line
+        .h LDZ2 #0001 GTH2 ?{
+            !&next
+        }
+        .x0 LDZ2 .y0 LDZ2 INC2 .x0 LDZ2 .y1 LDZ2 #0001 SUB2 line
+        .w LDZ2 ORA ?{
+            !&next
+        }
+        .x1 LDZ2 .y0 LDZ2 INC2 .x1 LDZ2 .y1 LDZ2 #0001 SUB2 line
+    &next .i LDZ2 #0008 ADD2 .i STZ2 !&loop
+
+@signed-lth ( a* b* -- bool )
+    #8000 EOR2 SWP2 #8000 EOR2 SWP2 LTH2 JMP2r
+
+@line ( x0* y0* x1* y1* -- )
+    .line-y STZ2 .line-x STZ2 .py STZ2 .px STZ2
+    .px LDZ2 .line-x LDZ2 signed-lth ?&forward-x
+    .px LDZ2 .line-x LDZ2 SUB2 #ffff !&delta-x
+    &forward-x .line-x LDZ2 .px LDZ2 SUB2 #0001
+    &delta-x .line-sx STZ2 .line-dx STZ2
+    .py LDZ2 .line-y LDZ2 signed-lth ?&forward-y
+    .py LDZ2 .line-y LDZ2 SUB2 #ffff !&delta-y
+    &forward-y .line-y LDZ2 .py LDZ2 SUB2 #0001
+    &delta-y .line-sy STZ2 .line-dy STZ2
+    .line-dx LDZ2 .line-dy LDZ2 max2 #0400 GTH2 ?&done
+    .line-dx LDZ2 .line-dy LDZ2 SUB2 .line-err STZ2
+    &dot
+        .ink LDZ pixel-write
+        .px LDZ2 .line-x LDZ2 EQU2 .py LDZ2 .line-y LDZ2 EQU2 AND ?&done
+        .line-err LDZ2 #10 SFT2 .line-w STZ2
+        #0000 .line-dy LDZ2 SUB2 .line-w LDZ2 signed-lth ?&step-x
+        !&test-y
+        &step-x .line-err LDZ2 .line-dy LDZ2 SUB2 .line-err STZ2
+            .px LDZ2 .line-sx LDZ2 ADD2 .px STZ2
+        &test-y .line-w LDZ2 .line-dx LDZ2 signed-lth ?&step-y
+        !&dot
+        &step-y .line-err LDZ2 .line-dx LDZ2 ADD2 .line-err STZ2
+            .py LDZ2 .line-sy LDZ2 ADD2 .py STZ2 !&dot
+    &done JMP2r
+
+( Each drawable has a fixed backing store. Large window rows are 40
+  bytes, compact window rows are 24 bytes, and pixmap rows are 16 bytes. The X11 bitmap wire order is LSB-first, while
+  the internal bitmap uses MSB-first. All stores are in ordinary Uxn RAM. )
+@drawables
+    0001 0000 0000 0000 0140 00f0 =pixels 0028 0100 0001 0000 0000 0000 0140 00f0 0000
+    &first
+    0000 0000 0000 0000 0000 0000 =pixels/compact-1 0018 $0a 00c0 0070 0000
+    0000 0000 0000 0000 0000 0000 =pixels/compact-2 0018 $0a 00c0 0070 0000
+    0000 0000 0000 0000 0000 0000 =pixels/compact-3 0018 $0a 00c0 0070 0000
+    0000 0000 0000 0000 0000 0000 =pixels/one 0028 $0a 0140 00f0 0000
+    0000 0000 0000 0000 0000 0000 =pixels/two 0028 $0a 0140 00f0 0000
+    &pixmaps
+    0000 0000 0000 0000 0000 0000 =pixels/pixmap-1 0010 $10
+    0000 0000 0000 0000 0000 0000 =pixels/pixmap-2 0010 $10
+    &end
+
+@button-map 0102 0300
+@fixed-name 05 "fixed 0000
+@font-name "-misc-fixed-medium-r-normal--8-80-75-75-c-80-iso8859-1 &end
+@zero 0000 0000
+@refuse-be 0000 000b 0000 0000
+@refuse-le 0000 0b00 0000 0000
+
+@setup-be
+    0100 000b 0000 001e 0000 0001 0000 0100
+    0000 00ff 0000 0000 0008 0400 0101 0000
+    2020 0887 0000 0000 5578 6e2f 5461 6c20
+    0101 2000 0000 0000 0000 0001 0000 0003
+    0000 0001 0000 0000 0000 0000 0140 00f0
+    0055 0040 0001 0001 0000 0002 0000 0101
+    0100 0001 0000 0000 0000 0002 0001 0002
+    0000 0000 0000 0000 0000 0000 0000 0000
+
+@setup-le
+    0100 0b00 0000 1e00 0100 0000 0001 0000
+    ff00 0000 0000 0000 0800 0004 0101 0000
+    2020 0887 0000 0000 5578 6e2f 5461 6c20
+    0101 2000 0000 0000 0100 0000 0300 0000
+    0100 0000 0000 0000 0000 0000 4001 f000
+    5500 4000 0100 0100 0200 0000 0000 0101
+    0100 0100 0000 0000 0200 0000 0001 0200
+    0000 0000 0000 0000 0000 0000 0000 0000
+
+( Minimum request lengths and dispatch destinations, by core opcode. )
+@min-request
+    00 20 0c 08 08 00 00 00 08 08 08 00 0c 00 08 08
+    08 08 18 0c 18 08 00 08 00 00 00 00 00 00 00 00
+    00 00 00 00 00 00 08 00 10 00 0c 04 00 0c 08 08
+    08 08 08 00 00 10 08 10 0c 00 00 0c 08 10 1c 00
+    0c 0c 0c 0c 00 00 0c 00 18 14 10 00 10 00 00 00
+    00 00 00 00 10 0c 00 00 0c 00 00 00 0c 00 20 08
+    00 0c 08 04 00 08 00 00 04 00 00 00 00 00 00 00
+    00 00 00 00 00 04 00 04 00 00 00 00 00 00 00 04
+@handlers
+    =unsupported =create-window =change-window =window-attrs-reply
+    =destroy-window =unsupported =unsupported =unsupported
+    =map-window =map-subwindows =unmap-window =unsupported
+    =configure =unsupported =geometry =query-tree
+    =intern-atom =get-atom-name =change-property =delete-property
+    =get-property =list-properties =unsupported =get-selection
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =unsupported =query-pointer =unsupported
+    =translate =unsupported =set-focus =get-focus
+    =unsupported =open-font =close-font =query-font
+    =text-extents =list-fonts =list-fonts-info =unsupported
+    =unsupported =create-pixmap =free-pixmap =create-gc
+    =change-gc =unsupported =unsupported =set-clip
+    =free-gc =clear-area =copy-area =unsupported
+    =poly-point =poly-line =poly-segment =poly-rectangle
+    =unsupported =unsupported =poly-fill =unsupported
+    =put-image =get-image =poly-text =unsupported
+    =image-text =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =unsupported
+    =alloc-color =named-color =unsupported =unsupported
+    =noop =unsupported =unsupported =unsupported
+    =named-color =unsupported =create-glyph-cursor =free-cursor
+    =unsupported =best-size =reply-empty =reply-empty
+    =unsupported =get-keymap =unsupported =unsupported
+    =noop =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =get-pointer-map =unsupported =get-modifiers
+    =unsupported =unsupported =unsupported =unsupported
+    =unsupported =unsupported =unsupported =noop
+
+@atom-table 0000
+    =atoms =atoms/a-02 =atoms/a-03 =atoms/a-04 =atoms/a-05 =atoms/a-06
+    =atoms/a-07 =atoms/a-08 =atoms/a-09 =atoms/a-0a =atoms/a-0b =atoms/a-0c
+    =atoms/a-0d =atoms/a-0e =atoms/a-0f =atoms/a-10 =atoms/a-11 =atoms/a-12
+    =atoms/a-13 =atoms/a-14 =atoms/a-15 =atoms/a-16 =atoms/a-17 =atoms/a-18
+    =atoms/a-19 =atoms/a-1a =atoms/a-1b =atoms/a-1c =atoms/a-1d =atoms/a-1e
+    =atoms/a-1f =atoms/a-20 =atoms/a-21 =atoms/a-22 =atoms/a-23 =atoms/a-24
+    =atoms/a-25 =atoms/a-26 =atoms/a-27 =atoms/a-28 =atoms/a-29 =atoms/a-2a
+    =atoms/a-2b =atoms/a-2c =atoms/a-2d =atoms/a-2e =atoms/a-2f =atoms/a-30
+    =atoms/a-31 =atoms/a-32 =atoms/a-33 =atoms/a-34 =atoms/a-35 =atoms/a-36
+    =atoms/a-37 =atoms/a-38 =atoms/a-39 =atoms/a-3a =atoms/a-3b =atoms/a-3c
+    =atoms/a-3d =atoms/a-3e =atoms/a-3f =atoms/a-40 =atoms/a-41 =atoms/a-42
+    =atoms/a-43 =atoms/a-44
+@atoms
+    07 "PRIMARY
+    &a-02 09 "SECONDARY
+    &a-03 03 "ARC
+    &a-04 04 "ATOM
+    &a-05 06 "BITMAP
+    &a-06 08 "CARDINAL
+    &a-07 08 "COLORMAP
+    &a-08 06 "CURSOR
+    &a-09 0b "CUT_BUFFER0
+    &a-0a 0b "CUT_BUFFER1
+    &a-0b 0b "CUT_BUFFER2
+    &a-0c 0b "CUT_BUFFER3
+    &a-0d 0b "CUT_BUFFER4
+    &a-0e 0b "CUT_BUFFER5
+    &a-0f 0b "CUT_BUFFER6
+    &a-10 0b "CUT_BUFFER7
+    &a-11 08 "DRAWABLE
+    &a-12 04 "FONT
+    &a-13 07 "INTEGER
+    &a-14 06 "PIXMAP
+    &a-15 05 "POINT
+    &a-16 09 "RECTANGLE
+    &a-17 10 "RESOURCE_MANAGER
+    &a-18 0d "RGB_COLOR_MAP
+    &a-19 0c "RGB_BEST_MAP
+    &a-1a 0c "RGB_BLUE_MAP
+    &a-1b 0f "RGB_DEFAULT_MAP
+    &a-1c 0c "RGB_GRAY_MAP
+    &a-1d 0d "RGB_GREEN_MAP
+    &a-1e 0b "RGB_RED_MAP
+    &a-1f 06 "STRING
+    &a-20 08 "VISUALID
+    &a-21 06 "WINDOW
+    &a-22 0a "WM_COMMAND
+    &a-23 08 "WM_HINTS
+    &a-24 11 "WM_CLIENT_MACHINE
+    &a-25 0c "WM_ICON_NAME
+    &a-26 0c "WM_ICON_SIZE
+    &a-27 07 "WM_NAME
+    &a-28 0f "WM_NORMAL_HINTS
+    &a-29 0d "WM_SIZE_HINTS
+    &a-2a 0d "WM_ZOOM_HINTS
+    &a-2b 09 "MIN_SPACE
+    &a-2c 0a "NORM_SPACE
+    &a-2d 09 "MAX_SPACE
+    &a-2e 09 "END_SPACE
+    &a-2f 0d "SUPERSCRIPT_X
+    &a-30 0d "SUPERSCRIPT_Y
+    &a-31 0b "SUBSCRIPT_X
+    &a-32 0b "SUBSCRIPT_Y
+    &a-33 12 "UNDERLINE_POSITION
+    &a-34 13 "UNDERLINE_THICKNESS
+    &a-35 10 "STRIKEOUT_ASCENT
+    &a-36 11 "STRIKEOUT_DESCENT
+    &a-37 0c "ITALIC_ANGLE
+    &a-38 08 "X_HEIGHT
+    &a-39 0a "QUAD_WIDTH
+    &a-3a 06 "WEIGHT
+    &a-3b 0a "POINT_SIZE
+    &a-3c 0a "RESOLUTION
+    &a-3d 09 "COPYRIGHT
+    &a-3e 06 "NOTICE
+    &a-3f 09 "FONT_NAME
+    &a-40 0b "FAMILY_NAME
+    &a-41 09 "FULL_NAME
+    &a-42 0a "CAP_HEIGHT
+    &a-43 08 "WM_CLASS
+    &a-44 10 "WM_TRANSIENT_FOR
+
+( Atari 8x8 ASCII glyphs from roms/nasu.tal.txt. )
+@font
+    0000 0000 0000 0000 6060 6060 6000 6000
+    6666 6600 0000 0000 006c fe6c 6cfe 6c00
+    183e 603c 067c 1800 0066 6c18 3066 4600
+    386c 3870 decc 7600 6060 6000 0000 0000
+    1c30 3030 3030 1c00 380c 0c0c 0c0c 3800
+    0066 3cff 3c66 0000 0018 187e 1818 0000
+    0000 0000 0030 3060 0000 007e 0000 0000
+    0000 0000 0018 1800 0306 0c18 3060 c000
+    3c66 6e76 6666 3c00 1838 1818 1818 7e00
+    3c66 060c 1830 7e00 7e0c 180c 0666 3c00
+    0c1c 3c6c 7e0c 0c00 7e60 7c06 0666 3c00
+    3c60 607c 6666 3c00 7e06 0c18 3030 3000
+    3c66 663c 6666 3c00 3c66 663e 060c 3800
+    0018 1800 0018 1800 0018 1800 1818 3000
+    0c18 3060 3018 0c00 0000 7e00 007e 0000
+    3018 0c06 0c18 3000 3c66 060c 1800 1800
+    3c66 6e6a 6e60 3e00 183c 6666 7e66 6600
+    7c66 667c 6666 7c00 3c66 6060 6066 3c00
+    786c 6666 666c 7800 7e60 607c 6060 7e00
+    7e60 607c 6060 6000 3e60 606e 6666 3e00
+    6666 667e 6666 6600 3c18 1818 1818 3c00
+    3e06 0606 0666 3c00 666c 7870 786c 6600
+    6060 6060 6060 7e00 c6ee fed6 c6c6 c600
+    6676 7e7e 6e66 6600 3c66 6666 6666 3c00
+    7c66 667c 6060 6000 3c66 6666 766c 3600
+    7c66 667c 6c66 6600 3c66 603c 0666 3c00
+    7e18 1818 1818 1800 6666 6666 6666 3e00
+    6666 6666 663c 1800 c6c6 c6d6 feee c600
+    6666 3c18 3c66 6600 6666 663c 1818 1800
+    7e06 0c18 3060 7e00 3c30 3030 3030 3c00
+    c060 3018 0c06 0300 3c0c 0c0c 0c0c 3c00
+    1038 6cc6 0000 0000 0000 0000 0000 fe00
+    0060 3018 0000 0000 0000 3c06 3e66 3e00
+    6060 7c66 6666 7c00 0000 3c60 6060 3c00
+    0606 3e66 6666 3e00 0000 3c66 7e60 3c00
+    1c30 7c30 3030 3000 0000 3e66 663e 067c
+    6060 7c66 6666 6600 1800 3818 1818 3c00
+    1800 1818 1818 1870 6060 666c 786c 6600
+    3818 1818 1818 3c00 0000 ecfe d6c6 c600
+    0000 7c66 6666 6600 0000 3c66 6666 3c00
+    0000 7c66 6666 7c60 0000 3e66 6666 3e06
+    0000 7c66 6060 6000 0000 3e60 3c06 7c00
+    0018 7e18 1818 0e00 0000 6666 6666 3e00
+    0000 6666 663c 1800 0000 c6c6 d67c 6c00
+    0000 663c 183c 6600 0000 6666 663e 067c
+    0000 7e0c 1830 7e00 1c30 3060 3030 1c00
+    1818 1818 1818 1818 380c 0c06 0c0c 3800
+    0000 60f2 9e0c 0000 3c42 9985 8599 423c
+
+|4000
+@pixels $2580 &one $2580 &two $2580
+    &compact-1 $0a80 &compact-2 $0a80 &compact-3 $0a80
+    &pixmap-1 $0400 &pixmap-2 $0400
+@gcs $0300 &end
+@fonts $0100 &end
+@cursors $0200 &end
+|e000
+@request $1000
+@user-atoms $0200
+@extra $0040
+@reply $0040 &end
+@properties $0800 &end
