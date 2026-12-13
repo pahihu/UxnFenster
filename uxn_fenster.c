@@ -435,18 +435,28 @@ static uxn_mutex_t stdin_mutex;
 static uxn_thread_t stdin_thread;
 static int stdin_ring[STDIN_RING_SIZE];
 static unsigned int stdin_head = 0, stdin_tail = 0;
-static volatile int stdin_running = 0;
-static volatile int stdin_eof = 0;
-static void
+static int stdin_running = 0;
+static int stdin_eof = 0;
+static int
 stdin_push(int c)
 {
-uxn_mutex_lock(&stdin_mutex);
-unsigned int next = (stdin_head + 1) % STDIN_RING_SIZE;
-if(next != stdin_tail) {
-stdin_ring[stdin_head] = c;
-stdin_head = next;
-}
-uxn_mutex_unlock(&stdin_mutex);
+	for(;;) {
+		uxn_mutex_lock(&stdin_mutex);
+		if(!stdin_running) {
+			uxn_mutex_unlock(&stdin_mutex);
+			return 0;
+		}
+		unsigned int next = (stdin_head + 1) % STDIN_RING_SIZE;
+		if(next != stdin_tail) {
+			stdin_ring[stdin_head] = c;
+			stdin_head = next;
+			uxn_mutex_unlock(&stdin_mutex);
+			return 1;
+		}
+		uxn_mutex_unlock(&stdin_mutex);
+		/* Stop reading until the emulated Console consumes a byte. */
+		fenster_sleep(1);
+	}
 }
 static int
 stdin_pop(int *out)
@@ -466,13 +476,10 @@ static void *
 stdin_thread_proc(void *arg)
 {
 (void)arg;
-while(stdin_running) {
-int c = fgetc(stdin);
-stdin_push(c);
-if(c == EOF) {
-stdin_eof = 1;
-break;
-}
+for(;;) {
+	int c = fgetc(stdin);
+	if(!stdin_push(c) || c == EOF)
+		break;
 }
 return NULL;
 }
@@ -481,13 +488,10 @@ static DWORD WINAPI
 stdin_thread_proc(LPVOID arg)
 {
 (void)arg;
-while(stdin_running) {
-int c = fgetc(stdin);
-stdin_push(c);
-if(c == EOF) {
-stdin_eof = 1;
-break;
-}
+for(;;) {
+	int c = fgetc(stdin);
+	if(!stdin_push(c) || c == EOF)
+		break;
 }
 return 0;
 }
@@ -512,7 +516,9 @@ if(stdin_thread) CloseHandle(stdin_thread);
 static void
 stdin_stop(void)
 {
+uxn_mutex_lock(&stdin_mutex);
 stdin_running = 0;
+uxn_mutex_unlock(&stdin_mutex);
 /* Reader may still be blocked in fgetc until process exit. */
 }
 static void
@@ -528,10 +534,12 @@ console_drain_stdin(void)
 {
 int c;
 while(!dev[0x0f] && stdin_pop(&c)) {
-if(c == EOF)
-console_input('\n', CONSOLE_END);
-else
-console_input(c, CONSOLE_STD);
+if(c == EOF) {
+	stdin_eof = 1;
+	console_input('\n', CONSOLE_END);
+} else {
+	console_input(c, CONSOLE_STD);
+}
 }
 }
 #ifndef _WIN32
