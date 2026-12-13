@@ -45,7 +45,7 @@ Place both `fenster.h` and `fenster_audio.h` alongside `uxn_fenster.c`:
 
 * **Linux (X11 + ALSA + pthread):**
   ```sh
-  cc -O2 -DNDEBUG uxn_fenster.c -lX11 -lasound -lpthread -o uxn-fenster
+  cc -O2 -DNDEBUG uxn_fenster.c -lX11 -lasound -pthread -lutil -o uxn-fenster
 
 * **macOS (Cocoa + CoreAudio):**
 	```sh
@@ -84,11 +84,16 @@ Place both `fenster.h` and `fenster_audio.h` alongside `uxn_fenster.c`:
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <pthread.h>
-#ifdef __linux
+#ifdef __APPLE__
+#include <util.h>
+#else
 #include <pty.h>
+#endif
+#ifdef __linux
 #include <sys/prctl.h>
 #endif
 #else
@@ -417,6 +422,14 @@ static void system_deo_rst(void) { ptr[1] = dev[5]; }
 #define CONSOLE_EOA 0x3
 #define CONSOLE_END 0x4
 
+#define CMD_LIVE 0x15
+#define CMD_EXIT 0x16
+#define CMD_ADDR 0x1c
+#define CMD_MODE 0x1e
+#define CMD_PTY 0x10
+#define CONSOLE_PTY_DATA 0x20
+#define CONSOLE_PTY_EXIT 0x80
+
 #define STDIN_RING_SIZE 4096
 static uxn_mutex_t stdin_mutex;
 static uxn_thread_t stdin_thread;
@@ -483,6 +496,10 @@ static void
 stdin_start(void)
 {
 uxn_mutex_init(&stdin_mutex);
+if(dev[CMD_MODE] & CMD_PTY) {
+stdin_eof = 1;
+return;
+}
 stdin_running = 1;
 #ifndef _WIN32
 pthread_create(&stdin_thread, NULL, stdin_thread_proc, NULL);
@@ -517,10 +534,6 @@ else
 console_input(c, CONSOLE_STD);
 }
 }
-#define CMD_LIVE 0x15
-#define CMD_EXIT 0x16
-#define CMD_ADDR 0x1c
-#define CMD_MODE 0x1e
 #ifndef _WIN32
 static char *fork_args[4] = {"/bin/sh", "-c", "", NULL};
 static int child_mode;
@@ -536,6 +549,122 @@ if(WIFEXITED(status)) return WEXITSTATUS(status);
 if(WIFSIGNALED(status)) return 128 + WTERMSIG(status);
 return 0xff;
 }
+/* PTY mode keeps host stdin/stdout intact. The UI thread owns the master. */
+static pid_t terminal_pid;
+static int terminal_fd = -1;
+static unsigned int terminal_generation;
+static Uint8 terminal_input[4096];
+static size_t terminal_input_len;
+
+static int
+terminal_active(void)
+{
+	return terminal_fd >= 0;
+}
+
+static void
+terminal_close(void)
+{
+	terminal_generation++;
+	if(terminal_fd >= 0) {
+		close(terminal_fd);
+		terminal_fd = -1;
+	}
+	if(terminal_pid) {
+		/* Cover the shell's process group and a child still setting up its session. */
+		kill(-terminal_pid, SIGHUP);
+		kill(terminal_pid, SIGKILL);
+		while(waitpid(terminal_pid, NULL, 0) < 0 && errno == EINTR) {}
+		terminal_pid = 0;
+	}
+	terminal_input_len = 0;
+}
+
+static void
+terminal_start(void)
+{
+	const unsigned int addr = peek2(&dev[CMD_ADDR]);
+	const char *command = (const char *)&ram[addr];
+	struct winsize size = {0};
+	int master = -1;
+	pid_t pid;
+
+	dev[CMD_LIVE] = dev[CMD_EXIT] = 0xff;
+	if(!memchr(command, 0, 0x10000 - addr))
+		return;
+	size.ws_col = dev[0x13] ? dev[0x13] : 80;
+	size.ws_row = dev[0x14] ? dev[0x14] : 24;
+	pid = forkpty(&master, NULL, NULL, &size);
+	if(pid < 0)
+		return;
+	if(pid == 0) {
+		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+		_exit(127);
+	}
+	terminal_pid = pid;
+	terminal_fd = master;
+	if(fcntl(master, F_SETFD, FD_CLOEXEC) < 0 ||
+	   fcntl(master, F_SETFL, O_NONBLOCK) < 0) {
+		terminal_close();
+		return;
+	}
+	dev[CMD_LIVE] = 1;
+	dev[CMD_EXIT] = 0;
+}
+
+static void
+terminal_poll(void)
+{
+	Uint8 data[4096];
+	ssize_t count;
+	int status;
+	unsigned int generation = terminal_generation;
+
+	if(terminal_fd >= 0) {
+		if(terminal_input_len) {
+			count = write(terminal_fd, terminal_input, terminal_input_len);
+			if(count > 0) {
+				terminal_input_len -= count;
+				memmove(terminal_input, terminal_input + count, terminal_input_len);
+			}
+		}
+		count = read(terminal_fd, data, sizeof(data));
+		if(count > 0) {
+			for(ssize_t i = 0; i < count && !dev[0x0f]; i++) {
+				console_input(data[i], CONSOLE_PTY_DATA);
+				if(generation != terminal_generation)
+					return;
+			}
+			return;
+		}
+		if(count == 0 || (errno != EAGAIN && errno != EINTR)) {
+			/* Linux reports EIO when the last slave descriptor closes. */
+			close(terminal_fd);
+			terminal_fd = -1;
+			terminal_input_len = 0;
+		}
+	}
+	/* Deliver all queued output before the exit event. */
+	if(terminal_fd < 0 && terminal_pid &&
+	   waitpid(terminal_pid, &status, WNOHANG) == terminal_pid) {
+		terminal_pid = 0;
+		dev[CMD_LIVE] = 0xff;
+		dev[CMD_EXIT] = child_exit_status(status);
+		console_input(dev[CMD_EXIT], CONSOLE_PTY_EXIT);
+	}
+}
+
+static void
+console_deo_proc(void)
+{
+	if(terminal_active() && terminal_input_len < sizeof(terminal_input))
+		terminal_input[terminal_input_len++] = dev[0x1a];
+	else if(!terminal_active())
+		fprintf(stderr, "%02x", dev[0x1a]);
+}
+
+static int terminal_pending(void) { return terminal_active() || terminal_pid != 0; }
+
 static void
 clean_after_child(void)
 {
@@ -641,19 +770,33 @@ clean_after_child();
 }
 }
 }
-static void console_deo_fork(void) { fflush(stderr); kill_child(); child_mode = dev[CMD_MODE]; start_fork_pipe(); }
-static void console_close(void) { kill_child(); }
+static void console_close(void) { terminal_close(); kill_child(); }
+
+static void
+console_deo_fork(void)
+{
+	fflush(stderr);
+	console_close();
+	if(dev[CMD_MODE] & CMD_PTY) {
+		terminal_start();
+	} else {
+		child_mode = dev[CMD_MODE];
+		start_fork_pipe();
+	}
+}
 #else
 static void check_child(void) { dev[CMD_LIVE] = 0xff; dev[CMD_EXIT] = 0xff; }
 static void console_deo_fork(void) { dev[CMD_LIVE] = 0xff; dev[CMD_EXIT] = 0xff; }
 static void console_close(void) {}
+static int terminal_pending(void) { return 0; }
+static void terminal_poll(void) {}
+static void console_deo_proc(void) { fprintf(stderr, "%02x", dev[0x1a]); }
 #endif
 static Uint8 console_dei_childlive(void) { check_child(); return dev[CMD_LIVE]; }
 static Uint8 console_dei_childexit(void) { check_child(); return dev[CMD_EXIT]; }
 static void console_deo_vector(void) { console_vector = peek2(&dev[0x10]); }
 static void console_deo_stdout(void) { fputc(dev[0x18], stdout), fflush(stdout); }
 static void console_deo_stderr(void) { fputc(dev[0x19], stderr), fflush(stderr); }
-static void console_deo_debug1(void) { fprintf(stderr, "%02x", dev[0x1a]); }
 static void console_deo_debug2(void) { fprintf(stderr, "%02x%02x", dev[0x1a], dev[0x1b]); }
 /*
 @|Audio (Varvara 4-Channel Synthesizer -> fenster_audio.h) ---------- */
@@ -1499,7 +1642,7 @@ static const deo_handler deo_handlers[256] = {
 [0x11] = console_deo_vector,
 [0x18] = console_deo_stdout,
 [0x19] = console_deo_stderr,
-[0x1a] = console_deo_debug1,
+[0x1a] = console_deo_proc,
 [0x1b] = console_deo_debug2,
 [0x1f] = console_deo_fork,
 [0x21] = screen_deo_vector,
@@ -1717,6 +1860,20 @@ return (Uint8)key;
 }
 return 0;
 }
+#ifndef _WIN32
+static void
+terminal_key(int key, int modifiers)
+{
+	if(terminal_active()) {
+		Uint8 ascii = translate_ascii(key, modifiers & 2);
+		if((modifiers & 1) && key >= 'A' && key <= 'Z')
+			ascii = key - 'A' + 1;
+		if(ascii)
+			controller_key(ascii);
+	}
+}
+#endif
+
 static int
 emu_init(void)
 {
@@ -1742,6 +1899,8 @@ break;
 }
 console_drain_stdin();
 if(dev[0x0f]) break;
+terminal_poll();
+if(dev[0x0f]) break;
 audio_pump();
 audio_update_vectors();
 if(dev[0x0f]) break;
@@ -1760,7 +1919,8 @@ case 116: console_close(), emu_restart(1); break;
 case 117: emu_deo(0xe, 0x2); break;
 }
 controller_down(get_button(k));
-if(k != 25 && k != 26 && k != 28) controller_key(translate_ascii(k, shift));
+if(!terminal_pending() && k != 25 && k != 26 && k != 28)
+controller_key(translate_ascii(k, shift));
 } else if(!f.keys[k] && prev_keys[k]) {
 controller_up(get_button(k));
 }
@@ -1789,7 +1949,7 @@ active_mouse_mask = 0x00;
 } else if(!screen_used) {
 if(!console_vector && !audio_used)
 break;
-if(stdin_eof && stdin_head == stdin_tail && !audio_used && !screen_vector)
+if(stdin_eof && stdin_head == stdin_tail && !audio_used && !screen_vector && !terminal_pending())
 break;
 }
 screen_update();
@@ -1841,6 +2001,10 @@ return !fprintf(stdout, "usage: %s [-v] [-c file.cfg] [-1x|-2x|-3x|-z N] file.ro
 char *rom_path = argv[i++];
 if(!system_boot(rom_path, i < argc))
 { fprintf(stderr, "Could not load %s.\n", rom_path); return 1; }
+atexit(console_close);
+#ifndef _WIN32
+f.keydown = terminal_key;
+#endif
 audio_init();
 screen_resize(WIDTH, HEIGHT);
 if(uxn_eval(0x100) && console_vector) {

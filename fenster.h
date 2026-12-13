@@ -24,6 +24,7 @@ struct fenster {
   int width;
   int height;
   uint32_t *buf;
+  void (*keydown)(int key, int modifiers); /* optional per-event callback */
   int keys[256]; /* keys are mostly ASCII, but arrows are 17..20 */
   int mod;       /* mod is 4 bits mask, ctrl=1, shift=2, alt=4, meta=8 */
   int x;
@@ -156,9 +157,11 @@ FENSTER_API int fenster_loop(struct fenster *f) {
   case 10: /*NSEventTypeKeyDown*/
   case 11: /*NSEventTypeKeyUp:*/ {
     NSUInteger k = msg(NSUInteger, ev, "keyCode");
-    f->keys[k < 127 ? FENSTER_KEYCODES[k] : 0] = evtype == 10;
+    int key = k < 127 ? FENSTER_KEYCODES[k] : 0;
+    f->keys[key] = evtype == 10;
     NSUInteger mod = msg(NSUInteger, ev, "modifierFlags") >> 17;
     f->mod = (mod & 0xc) | ((mod & 1) << 1) | ((mod >> 1) & 1);
+    if (evtype == 10 && key && f->keydown) f->keydown(key, f->mod);
     return 0;
   }
   }
@@ -322,14 +325,16 @@ FENSTER_API int fenster_loop(struct fenster *f) {
     case KeyRelease: {
       int m = ev.xkey.state;
       int k = XkbKeycodeToKeysym(f->dpy, ev.xkey.keycode, 0, 0);
+      f->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1) |
+               (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
       for (unsigned int i = 0; i < 124; i += 2) {
         if (FENSTER_KEYCODES[i] == k) {
-          f->keys[FENSTER_KEYCODES[i + 1]] = (ev.type == KeyPress);
+          int key = FENSTER_KEYCODES[i + 1];
+          f->keys[key] = (ev.type == KeyPress);
+          if (ev.type == KeyPress && f->keydown) f->keydown(key, f->mod);
           break;
         }
       }
-      f->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1) |
-               (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
     } break;
     }
   }
