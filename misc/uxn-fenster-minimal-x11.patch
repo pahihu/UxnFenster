@@ -1,0 +1,2234 @@
+diff --git a/minimal_x11.h b/minimal_x11.h
+new file mode 100644
+index 0000000..66554b9
+--- /dev/null
++++ b/minimal_x11.h
+@@ -0,0 +1,1889 @@
++#ifndef UXN_MINIMAL_X11_H
++#define UXN_MINIMAL_X11_H
++
++/* Single-client X11 core server. The host supplies the binary stream. */
++#ifdef _WIN32
++#include <fcntl.h>
++#endif
++
++enum {
++	X11_W = 320, X11_H = 240, X11_SIDE = 768,
++	X11_ROOT = 0x100, X11_VISUAL = 0x101, X11_CMAP = 0x102,
++	X11_BASE = 0x200000, X11_MASK = 0x1fffff,
++	X11_MAX_REQUEST = 16384, X11_DRAWABLES = 24, X11_GCS = 24,
++	X11_FONTS = 8, X11_ATOMS = 128, X11_PROPERTIES = 16, X11_CLIPS = 32, X11_GRABS = 32,
++	X11_KEY_MIN = 8, X11_KEY_MAX = 135
++};
++
++enum {
++	X11_BAD_REQUEST = 1, X11_BAD_VALUE, X11_BAD_WINDOW, X11_BAD_PIXMAP,
++	X11_BAD_ATOM, X11_BAD_CURSOR, X11_BAD_FONT, X11_BAD_MATCH,
++	X11_BAD_DRAWABLE, X11_BAD_ACCESS, X11_BAD_ALLOC, X11_BAD_COLORMAP,
++	X11_BAD_GC, X11_BAD_ID, X11_BAD_NAME, X11_BAD_LENGTH, X11_BAD_IMPLEMENTATION
++};
++
++enum {
++	X11_KEY_PRESS = 1, X11_KEY_RELEASE = 2,
++	X11_BUTTON_PRESS = 4, X11_BUTTON_RELEASE = 8,
++	X11_POINTER_MOTION = 64, X11_BUTTON_MOTION = 8192,
++	X11_EXPOSURE = 1 << 15, X11_STRUCTURE = 1 << 17,
++	X11_SUBSTRUCTURE = 1 << 19, X11_PROPERTY = 1 << 22
++};
++
++typedef struct {
++	uint32_t atom, type;
++	unsigned int format, size;
++	Uint8 data[2048];
++} X11Property;
++
++typedef struct {
++	uint32_t id, parent, events, order;
++	int x, y, w, h, border, mapped, depth;
++	Uint8 background, border_pixel;
++	Uint8 *bits;
++	X11Property *properties;
++} X11Drawable;
++
++typedef struct { int x1, y1, x2, y2; } X11Clip;
++typedef struct { uint32_t window, mask; int button, mods, owner; } X11Grab;
++
++typedef struct {
++	uint32_t id, font;
++	int function, plane, foreground, background, exposures, line_width;
++	int clip_enabled, clip_count, clip_x, clip_y;
++	X11Clip clips[X11_CLIPS];
++} X11GC;
++
++typedef struct {
++	struct fenster window;
++	X11Drawable draw[X11_DRAWABLES];
++	X11GC gc[X11_GCS];
++	X11Grab passive[X11_GRABS];
++	uint32_t fonts[X11_FONTS], cursors[X11_FONTS];
++	char atoms[X11_ATOMS][64];
++	unsigned int atom_count;
++	unsigned int have, need, sequence, opcode;
++	uint32_t focus, grab, grab_mask, order;
++	int big, setup, closed, dirty, mouse_x, mouse_y, buttons, keymap[256];
++	int temporary_grab, grab_owner;
++	Uint8 request[X11_MAX_REQUEST];
++	uint32_t pixels[X11_W * X11_H];
++} X11Server;
++
++static unsigned int
++x11_u16(const X11Server *s, const Uint8 *p)
++{
++	return s->big ? (p[0] << 8) | p[1] : (p[1] << 8) | p[0];
++}
++
++static int x11_i16(const X11Server *s, const Uint8 *p) { return (Sint16)x11_u16(s, p); }
++
++static uint32_t
++x11_u32(const X11Server *s, const Uint8 *p)
++{
++	uint32_t a = x11_u16(s, p), b = x11_u16(s, p + 2);
++	return s->big ? (a << 16) | b : (b << 16) | a;
++}
++
++static void
++x11_p16(const X11Server *s, Uint8 *p, unsigned int v)
++{
++	p[!s->big] = v >> 8;
++	p[s->big] = v;
++}
++
++static void
++x11_p32(const X11Server *s, Uint8 *p, uint32_t v)
++{
++	x11_p16(s, p + (s->big ? 0 : 2), v >> 16);
++	x11_p16(s, p + (s->big ? 2 : 0), v);
++}
++
++static unsigned int x11_pad(unsigned int n) { return (n + 3) & ~3u; }
++static int x11_min(int a, int b) { return a < b ? a : b; }
++static int x11_max(int a, int b) { return a > b ? a : b; }
++
++static void
++x11_write(X11Server *s, const void *p, size_t n)
++{
++	if(n && fwrite(p, 1, n, stdout) != n)
++		s->closed = 1;
++}
++
++static void
++x11_reply(X11Server *s, Uint8 *p, unsigned int extra)
++{
++	p[0] = 1;
++	x11_p16(s, p + 2, s->sequence);
++	x11_p32(s, p + 4, x11_pad(extra) / 4);
++}
++
++static void
++x11_extra(X11Server *s, const void *p, unsigned int size)
++{
++	static const Uint8 zero[3];
++	x11_write(s, p, size);
++	x11_write(s, zero, x11_pad(size) - size);
++}
++
++static void
++x11_error(X11Server *s, int code, uint32_t id)
++{
++	Uint8 p[32] = {0};
++	p[1] = code;
++	x11_p16(s, p + 2, s->sequence);
++	x11_p32(s, p + 4, id);
++	p[10] = s->opcode;
++	x11_write(s, p, sizeof p);
++}
++
++static void
++x11_event(X11Server *s, Uint8 *p)
++{
++	x11_p16(s, p + 2, s->sequence);
++	x11_write(s, p, 32);
++}
++
++static void
++x11_setup(X11Server *s)
++{
++	Uint8 r[128] = {0};
++	Uint8 *setup = r + 8, *format = setup + 40, *root = format + 8, *depth = root + 40;
++	Uint8 *visual = depth + 8;
++	r[0] = 1;
++	x11_p16(s, r + 2, 11);
++	x11_p16(s, r + 6, (sizeof r - 8) / 4);
++	x11_p32(s, setup, 1);
++	x11_p32(s, setup + 4, X11_BASE);
++	x11_p32(s, setup + 8, X11_MASK);
++	x11_p16(s, setup + 16, 8);
++	x11_p16(s, setup + 18, X11_MAX_REQUEST / 4);
++	setup[20] = setup[21] = 1;
++	setup[24] = setup[25] = 32;
++	setup[26] = X11_KEY_MIN;
++	setup[27] = X11_KEY_MAX;
++	memcpy(setup + 32, "UxnX11  ", 8);
++	format[0] = format[1] = 1;
++	format[2] = 32;
++	x11_p32(s, root, X11_ROOT);
++	x11_p32(s, root + 4, X11_CMAP);
++	x11_p32(s, root + 8, 1);
++	x11_p16(s, root + 20, X11_W);
++	x11_p16(s, root + 22, X11_H);
++	x11_p16(s, root + 24, 85);
++	x11_p16(s, root + 26, 64);
++	x11_p16(s, root + 28, 1);
++	x11_p16(s, root + 30, 1);
++	x11_p32(s, root + 32, X11_VISUAL);
++	root[38] = root[39] = 1;
++	depth[0] = 1;
++	x11_p16(s, depth + 2, 1);
++	x11_p32(s, visual, X11_VISUAL);
++	visual[5] = 1;
++	x11_p16(s, visual + 6, 2);
++	x11_write(s, r, sizeof r);
++}
++
++static X11Drawable *
++x11_drawable(X11Server *s, uint32_t id)
++{
++	for(int i = 0; id && i < X11_DRAWABLES; ++i)
++		if(s->draw[i].id == id)
++			return &s->draw[i];
++	return NULL;
++}
++
++static X11GC *
++x11_gc(X11Server *s, uint32_t id)
++{
++	for(int i = 0; id && i < X11_GCS; ++i)
++		if(s->gc[i].id == id)
++			return &s->gc[i];
++	return NULL;
++}
++
++static uint32_t *
++x11_slot(uint32_t *ids, uint32_t id)
++{
++	for(int i = 0; i < X11_FONTS; ++i)
++		if(ids[i] == id)
++			return &ids[i];
++	return NULL;
++}
++
++static int
++x11_new_id(X11Server *s, uint32_t id)
++{
++	return (id & ~X11_MASK) == X11_BASE && !x11_drawable(s, id) && !x11_gc(s, id) &&
++		!x11_slot(s->fonts, id) && !x11_slot(s->cursors, id);
++}
++
++static X11Drawable *
++x11_window(X11Server *s, uint32_t id)
++{
++	X11Drawable *d = x11_drawable(s, id);
++	return d && (d->parent || d->id == X11_ROOT) ? d : NULL;
++}
++
++static size_t x11_stride(int width) { return (width + 7u) / 8; }
++
++static int
++x11_pixel(const X11Drawable *d, int x, int y)
++{
++	return (d->bits[y * x11_stride(d->w) + x / 8] >> (x & 7)) & 1;
++}
++
++static void
++x11_put(X11Drawable *d, int x, int y, int value, unsigned int rop)
++{
++	if(d->bits && x >= 0 && y >= 0 && x < d->w && y < d->h) {
++		Uint8 *p = d->bits + y * x11_stride(d->w) + x / 8;
++		unsigned int mask = 1u << (x & 7);
++		unsigned int bit = (rop >> (3 - 2 * value - !!(*p & mask))) & 1;
++		*p = (*p & ~mask) | (bit ? mask : 0);
++	}
++}
++
++static void
++x11_fill(X11Drawable *d, int x, int y, int w, int h, int color, unsigned int rop)
++{
++	int bottom = x11_min(d->h, y + h), right = x11_min(d->w, x + w);
++	for(int j = x11_max(0, y); j < bottom; ++j)
++		for(int i = x11_max(0, x); i < right; ++i)
++			x11_put(d, i, j, color, rop);
++}
++
++static void
++x11_gc_put(X11Drawable *d, const X11GC *gc, int x, int y, int value, unsigned int rop)
++{
++	if(x < 0 || y < 0 || x >= d->w || y >= d->h) return;
++	if(gc->clip_enabled) {
++		int i;
++		for(i=0; i<gc->clip_count; ++i) {
++			X11Clip c=gc->clips[i];
++			int cx=x-gc->clip_x, cy=y-gc->clip_y;
++			if(cx>=c.x1 && cx<c.x2 && cy>=c.y1 && cy<c.y2) break;
++		}
++		if(i==gc->clip_count) return;
++	}
++	x11_put(d,x,y,value,rop);
++}
++
++static void
++x11_gc_fill(X11Drawable *d, const X11GC *gc, int x, int y, int w, int h, int color, unsigned int rop)
++{
++	int bottom=x11_min(d->h,y+h), right=x11_min(d->w,x+w);
++	for(int j=x11_max(0,y);j<bottom;++j)
++		for(int i=x11_max(0,x);i<right;++i)
++			x11_gc_put(d,gc,i,j,color,rop);
++}
++
++static int
++x11_surface(X11Drawable *d, int w, int h)
++{
++	Uint8 *bits = malloc(h * x11_stride(w));
++	if(!bits)
++		return 0;
++	memset(bits, d->background ? 255 : 0, h * x11_stride(w));
++	if(d->bits) {
++		X11Drawable resized = *d;
++		resized.w = w;
++		resized.h = h;
++		resized.bits = bits;
++		for(int y = 0; y < x11_min(d->h, h); ++y)
++			for(int x = 0; x < x11_min(d->w, w); ++x)
++				x11_put(&resized, x, y, x11_pixel(d, x, y), 3);
++		free(d->bits);
++	}
++	d->bits = bits;
++	d->w = w;
++	d->h = h;
++	return 1;
++}
++
++static void
++x11_origin(X11Server *s, X11Drawable *d, int *x, int *y)
++{
++	*x = *y = 0;
++	while(d && d->parent) {
++		*x += d->x + d->border;
++		*y += d->y + d->border;
++		d = x11_window(s, d->parent);
++	}
++}
++
++static int
++x11_visible(X11Server *s, X11Drawable *d)
++{
++	while(d && d->mapped) {
++		if(d->id == X11_ROOT)
++			return 1;
++		d = x11_window(s, d->parent);
++	}
++	return 0;
++}
++
++static X11Clip
++x11_intersect(X11Clip a, X11Clip b)
++{
++	return (X11Clip){x11_max(a.x1, b.x1), x11_max(a.y1, b.y1),
++		x11_min(a.x2, b.x2), x11_min(a.y2, b.y2)};
++}
++
++static void
++x11_composite(X11Server *s, X11Drawable *d, int px, int py, X11Clip clip)
++{
++	int x = px + d->x + d->border, y = py + d->y + d->border;
++	X11Clip border = {x - d->border, y - d->border, x + d->w + d->border, y + d->h + d->border};
++	X11Clip inside = {x, y, x + d->w, y + d->h};
++	X11Clip bounds = x11_intersect(clip, border);
++	uint32_t last = 0;
++	if(d->bits) {
++		for(int j = bounds.y1; j < bounds.y2; ++j)
++			for(int i = bounds.x1; i < bounds.x2; ++i) {
++				int pixel = d->border_pixel;
++				if(i >= inside.x1 && i < inside.x2 && j >= inside.y1 && j < inside.y2)
++					pixel = x11_pixel(d, i - x, j - y);
++				s->pixels[j * X11_W + i] = pixel ? 0xffffff : 0;
++			}
++	}
++	clip = x11_intersect(clip, inside);
++	while(clip.x1 < clip.x2 && clip.y1 < clip.y2) {
++		X11Drawable *next = NULL;
++		for(int i = 1; i < X11_DRAWABLES; ++i) {
++			X11Drawable *child = &s->draw[i];
++			if(child->id && child->mapped && child->parent == d->id && child->order > last &&
++			   (!next || child->order < next->order))
++				next = child;
++		}
++		if(!next)
++			break;
++		x11_composite(s, next, x, y, clip);
++		last = next->order;
++	}
++}
++
++static void
++x11_expose(X11Server *s, X11Drawable *d, int x, int y, int w, int h)
++{
++	Uint8 event[32] = {12};
++	if(!(d->events & X11_EXPOSURE) || !d->bits || !x11_visible(s, d) || w <= 0 || h <= 0)
++		return;
++	x11_p32(s, event + 4, d->id);
++	x11_p16(s, event + 8, x);
++	x11_p16(s, event + 10, y);
++	x11_p16(s, event + 12, w);
++	x11_p16(s, event + 14, h);
++	x11_event(s, event);
++}
++
++static void
++x11_structure(X11Server *s, X11Drawable *d, int type)
++{
++	X11Drawable *parent = x11_window(s, d->parent);
++	Uint8 e[32] = {0};
++	e[0] = type;
++	x11_p32(s, e + 8, d->id);
++	if(type == 22) {
++		x11_p16(s, e + 16, d->x);
++		x11_p16(s, e + 18, d->y);
++		x11_p16(s, e + 20, d->w);
++		x11_p16(s, e + 22, d->h);
++		x11_p16(s, e + 24, d->border);
++	}
++	if(d->events & X11_STRUCTURE) {
++		x11_p32(s, e + 4, d->id);
++		x11_event(s, e);
++	}
++	if(parent && (parent->events & X11_SUBSTRUCTURE)) {
++		x11_p32(s, e + 4, parent->id);
++		x11_event(s, e);
++	}
++}
++
++static void
++x11_expose_tree(X11Server *s, X11Drawable *d)
++{
++	x11_expose(s, d, 0, 0, d->w, d->h);
++	for(int i = 1; i < X11_DRAWABLES; ++i)
++		if(s->draw[i].id && s->draw[i].parent == d->id && s->draw[i].mapped)
++			x11_expose_tree(s, &s->draw[i]);
++}
++
++static void
++x11_destroy(X11Server *s, X11Drawable *d)
++{
++	for(int i = 1; i < X11_DRAWABLES; ++i)
++		if(s->draw[i].id && s->draw[i].parent == d->id)
++			x11_destroy(s, &s->draw[i]);
++	x11_structure(s, d, 17);
++	if(s->focus == d->id)
++		s->focus = X11_ROOT;
++	if(s->grab == d->id)
++		s->grab = 0;
++	for(int i=0;i<X11_GRABS;++i)
++		if(s->passive[i].window==d->id) s->passive[i].window=0;
++	free(d->bits);
++	free(d->properties);
++	*d = (X11Drawable){0};
++	s->dirty = 1;
++}
++
++static int
++x11_count(uint32_t mask)
++{
++	int count = 0;
++	while(mask) {
++		mask &= mask - 1;
++		++count;
++	}
++	return count;
++}
++
++static void
++x11_attrs(X11Server *s, X11Drawable *d, uint32_t mask, const Uint8 *p)
++{
++	for(int bit = 0; mask; ++bit, mask >>= 1)
++		if(mask & 1) {
++			uint32_t value = x11_u32(s, p);
++			if(bit == 1) d->background = value & 1;
++			if(bit == 3) d->border_pixel = value & 1;
++			if(bit == 11) d->events = value;
++			p += 4;
++		}
++}
++
++static void
++x11_gc_values(X11Server *s, X11GC *gc, uint32_t mask, const Uint8 *p)
++{
++	for(int bit = 0; mask; ++bit, mask >>= 1)
++		if(mask & 1) {
++			uint32_t value = x11_u32(s, p);
++			if(bit == 0) gc->function = value & 15;
++			if(bit == 1) gc->plane = value & 1;
++			if(bit == 2) gc->foreground = value & 1;
++			if(bit == 3) gc->background = value & 1;
++			if(bit == 4) gc->line_width = value & 65535;
++			if(bit == 14) gc->font = value;
++			if(bit == 16) gc->exposures = value != 0;
++			if(bit == 17) gc->clip_x = (Sint16)value;
++			if(bit == 18) gc->clip_y = (Sint16)value;
++			if(bit == 19 && !value) gc->clip_enabled = 0;
++			p += 4;
++		}
++}
++
++static X11Drawable *
++x11_hit(X11Server *s, X11Drawable *d, int x, int y)
++{
++	X11Drawable *top = NULL;
++	if(x<0 || y<0 || x>=d->w || y>=d->h) return d;
++	for(int i = 1; i < X11_DRAWABLES; ++i) {
++		X11Drawable *child = &s->draw[i];
++		if(child->id && child->mapped && child->parent == d->id &&
++		   x >= child->x && y >= child->y &&
++		   x < child->x + child->w + 2 * child->border &&
++		   y < child->y + child->h + 2 * child->border &&
++		   (!top || child->order > top->order))
++			top = child;
++	}
++	if(!top)
++		return d;
++	return x11_hit(s, top, x - top->x - top->border, y - top->y - top->border);
++}
++
++static void
++x11_input(X11Server *s, int type, int detail, unsigned int mask, int state)
++{
++	Uint8 event[32] = {0};
++	X11Drawable *hit = x11_hit(s, &s->draw[0], s->mouse_x, s->mouse_y);
++	X11Drawable *grab = type >= 4 ? x11_window(s,s->grab) : NULL;
++	X11Drawable *d = hit;
++	int x, y;
++	if(type <= 3) {
++		if(!s->focus) return;
++		X11Drawable *focus=x11_window(s,s->focus);
++		if(focus && x11_visible(s,focus)) d=focus;
++	}
++	if(grab && !s->grab_owner) {
++		if(!(s->grab_mask & mask)) return;
++		d=grab;
++	}
++	uint32_t child = 0;
++	while(d && !(d->events & mask) && d!=grab) {
++		child = d->id;
++		d = x11_window(s, d->parent);
++	}
++	if(!d && grab && (s->grab_mask & mask)) { d=grab; child=0; }
++	if(!d || (d==grab && !(d->events & mask) && !(s->grab_mask & mask)))
++		return;
++	x11_origin(s, d, &x, &y);
++	event[0] = type;
++	event[1] = detail;
++	x11_p32(s, event + 4, (uint32_t)fenster_time());
++	x11_p32(s, event + 8, X11_ROOT);
++	x11_p32(s, event + 12, d->id);
++	x11_p32(s, event + 16, child);
++	x11_p16(s, event + 20, s->mouse_x);
++	x11_p16(s, event + 22, s->mouse_y);
++	x11_p16(s, event + 24, s->mouse_x - x);
++	x11_p16(s, event + 26, s->mouse_y - y);
++	x11_p16(s, event + 28, state);
++	event[30] = 1;
++	x11_event(s, event);
++}
++
++static uint32_t
++x11_keysym(int key)
++{
++	switch(key) {
++	case 2: return 0xff50;
++	case 8: return 0xff08;
++	case 9: return 0xff09;
++	case 10: return 0xff0d;
++	case 17: return 0xff52;
++	case 18: return 0xff54;
++	case 19: return 0xff53;
++	case 20: return 0xff51;
++	case 25: return 0xffe1;
++	case 26: return 0xffe3;
++	case 27: return 0xff1b;
++	case 28: return 0xffe9;
++	case 127: return 0xffff;
++	default: return key>=32 && key<=126 && !(key>='A' && key<='Z') ? (uint32_t)key : 0;
++	}
++}
++
++static void
++x11_activate_button_grab(X11Server *s, X11Drawable *d, int button, int mods)
++{
++	X11Grab *match=NULL;
++	if(s->grab) return;
++	while(d) {
++		for(int i=0;i<X11_GRABS;++i) {
++			X11Grab *g=&s->passive[i];
++			if(g->window==d->id && (!g->button || g->button==button) &&
++			   (g->mods==0x8000 || g->mods==mods)) { match=g; break; }
++		}
++		d=x11_window(s,d->parent);
++	}
++	if(match) {
++		s->grab=match->window; s->grab_mask=match->mask;
++		s->temporary_grab=1; s->grab_owner=match->owner;
++	}
++}
++
++static void
++x11_poll_input(X11Server *s)
++{
++	struct fenster *f = &s->window;
++	int mods = (f->mod & 1 ? 4 : 0) | (f->mod & 2 ? 1 : 0) | (f->mod & 4 ? 8 : 0);
++	int button = f->mouse ? (f->mod & 4 ? 3 : 1) : 0;
++	int state = mods | (s->buttons ? 1 << (7 + s->buttons) : 0);
++	if(f->x != s->mouse_x || f->y != s->mouse_y) {
++		s->mouse_x = f->x;
++		s->mouse_y = f->y;
++		x11_input(s, 6, 0, X11_POINTER_MOTION | (s->buttons ? X11_BUTTON_MOTION : 0), state);
++	}
++	if(button != s->buttons) {
++		if(s->buttons) {
++			x11_input(s, 5, s->buttons, X11_BUTTON_RELEASE, state);
++			if(s->temporary_grab) s->grab=0;
++		}
++		if(button) {
++			X11Drawable *hit=x11_hit(s,&s->draw[0],f->x,f->y);
++			s->focus=hit->id;
++			x11_activate_button_grab(s,hit,button,mods);
++			x11_input(s, 4, button, X11_BUTTON_PRESS, mods);
++		}
++		s->buttons = button;
++	}
++	for(int key = 0; key < 128; ++key) {
++		int value = f->keys[key] != 0, code = key;
++		if(key == 25) value = !!(f->mod & 2);
++		if(key == 26) value = !!(f->mod & 1);
++		if(key == 28) value = !!(f->mod & 4);
++		if(value == s->keymap[key])
++			continue;
++		s->keymap[key] = value;
++		if(key >= 'A' && key <= 'Z') code += 'a' - 'A';
++		if(x11_keysym(code))
++			x11_input(s, value ? 2 : 3, code + X11_KEY_MIN,
++				value ? X11_KEY_PRESS : X11_KEY_RELEASE, state);
++	}
++}
++
++/* Atari 8x8 ASCII glyphs from roms/nasu.tal.txt. */
++static const Uint8 x11_font[96][8] = {
++	{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
++	{0x60, 0x60, 0x60, 0x60, 0x60, 0x00, 0x60, 0x00},
++	{0x66, 0x66, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00},
++	{0x00, 0x6c, 0xfe, 0x6c, 0x6c, 0xfe, 0x6c, 0x00},
++	{0x18, 0x3e, 0x60, 0x3c, 0x06, 0x7c, 0x18, 0x00},
++	{0x00, 0x66, 0x6c, 0x18, 0x30, 0x66, 0x46, 0x00},
++	{0x38, 0x6c, 0x38, 0x70, 0xde, 0xcc, 0x76, 0x00},
++	{0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00},
++	{0x1c, 0x30, 0x30, 0x30, 0x30, 0x30, 0x1c, 0x00},
++	{0x38, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x38, 0x00},
++	{0x00, 0x66, 0x3c, 0xff, 0x3c, 0x66, 0x00, 0x00},
++	{0x00, 0x18, 0x18, 0x7e, 0x18, 0x18, 0x00, 0x00},
++	{0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x30, 0x60},
++	{0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x00, 0x00},
++	{0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00},
++	{0x03, 0x06, 0x0c, 0x18, 0x30, 0x60, 0xc0, 0x00},
++	{0x3c, 0x66, 0x6e, 0x76, 0x66, 0x66, 0x3c, 0x00},
++	{0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7e, 0x00},
++	{0x3c, 0x66, 0x06, 0x0c, 0x18, 0x30, 0x7e, 0x00},
++	{0x7e, 0x0c, 0x18, 0x0c, 0x06, 0x66, 0x3c, 0x00},
++	{0x0c, 0x1c, 0x3c, 0x6c, 0x7e, 0x0c, 0x0c, 0x00},
++	{0x7e, 0x60, 0x7c, 0x06, 0x06, 0x66, 0x3c, 0x00},
++	{0x3c, 0x60, 0x60, 0x7c, 0x66, 0x66, 0x3c, 0x00},
++	{0x7e, 0x06, 0x0c, 0x18, 0x30, 0x30, 0x30, 0x00},
++	{0x3c, 0x66, 0x66, 0x3c, 0x66, 0x66, 0x3c, 0x00},
++	{0x3c, 0x66, 0x66, 0x3e, 0x06, 0x0c, 0x38, 0x00},
++	{0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00},
++	{0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00},
++	{0x0c, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0c, 0x00},
++	{0x00, 0x00, 0x7e, 0x00, 0x00, 0x7e, 0x00, 0x00},
++	{0x30, 0x18, 0x0c, 0x06, 0x0c, 0x18, 0x30, 0x00},
++	{0x3c, 0x66, 0x06, 0x0c, 0x18, 0x00, 0x18, 0x00},
++	{0x3c, 0x66, 0x6e, 0x6a, 0x6e, 0x60, 0x3e, 0x00},
++	{0x18, 0x3c, 0x66, 0x66, 0x7e, 0x66, 0x66, 0x00},
++	{0x7c, 0x66, 0x66, 0x7c, 0x66, 0x66, 0x7c, 0x00},
++	{0x3c, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3c, 0x00},
++	{0x78, 0x6c, 0x66, 0x66, 0x66, 0x6c, 0x78, 0x00},
++	{0x7e, 0x60, 0x60, 0x7c, 0x60, 0x60, 0x7e, 0x00},
++	{0x7e, 0x60, 0x60, 0x7c, 0x60, 0x60, 0x60, 0x00},
++	{0x3e, 0x60, 0x60, 0x6e, 0x66, 0x66, 0x3e, 0x00},
++	{0x66, 0x66, 0x66, 0x7e, 0x66, 0x66, 0x66, 0x00},
++	{0x3c, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3c, 0x00},
++	{0x3e, 0x06, 0x06, 0x06, 0x06, 0x66, 0x3c, 0x00},
++	{0x66, 0x6c, 0x78, 0x70, 0x78, 0x6c, 0x66, 0x00},
++	{0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7e, 0x00},
++	{0xc6, 0xee, 0xfe, 0xd6, 0xc6, 0xc6, 0xc6, 0x00},
++	{0x66, 0x76, 0x7e, 0x7e, 0x6e, 0x66, 0x66, 0x00},
++	{0x3c, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3c, 0x00},
++	{0x7c, 0x66, 0x66, 0x7c, 0x60, 0x60, 0x60, 0x00},
++	{0x3c, 0x66, 0x66, 0x66, 0x76, 0x6c, 0x36, 0x00},
++	{0x7c, 0x66, 0x66, 0x7c, 0x6c, 0x66, 0x66, 0x00},
++	{0x3c, 0x66, 0x60, 0x3c, 0x06, 0x66, 0x3c, 0x00},
++	{0x7e, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00},
++	{0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3e, 0x00},
++	{0x66, 0x66, 0x66, 0x66, 0x66, 0x3c, 0x18, 0x00},
++	{0xc6, 0xc6, 0xc6, 0xd6, 0xfe, 0xee, 0xc6, 0x00},
++	{0x66, 0x66, 0x3c, 0x18, 0x3c, 0x66, 0x66, 0x00},
++	{0x66, 0x66, 0x66, 0x3c, 0x18, 0x18, 0x18, 0x00},
++	{0x7e, 0x06, 0x0c, 0x18, 0x30, 0x60, 0x7e, 0x00},
++	{0x3c, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3c, 0x00},
++	{0xc0, 0x60, 0x30, 0x18, 0x0c, 0x06, 0x03, 0x00},
++	{0x3c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x3c, 0x00},
++	{0x10, 0x38, 0x6c, 0xc6, 0x00, 0x00, 0x00, 0x00},
++	{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0x00},
++	{0x00, 0x60, 0x30, 0x18, 0x00, 0x00, 0x00, 0x00},
++	{0x00, 0x00, 0x3c, 0x06, 0x3e, 0x66, 0x3e, 0x00},
++	{0x60, 0x60, 0x7c, 0x66, 0x66, 0x66, 0x7c, 0x00},
++	{0x00, 0x00, 0x3c, 0x60, 0x60, 0x60, 0x3c, 0x00},
++	{0x06, 0x06, 0x3e, 0x66, 0x66, 0x66, 0x3e, 0x00},
++	{0x00, 0x00, 0x3c, 0x66, 0x7e, 0x60, 0x3c, 0x00},
++	{0x1c, 0x30, 0x7c, 0x30, 0x30, 0x30, 0x30, 0x00},
++	{0x00, 0x00, 0x3e, 0x66, 0x66, 0x3e, 0x06, 0x7c},
++	{0x60, 0x60, 0x7c, 0x66, 0x66, 0x66, 0x66, 0x00},
++	{0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3c, 0x00},
++	{0x18, 0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x70},
++	{0x60, 0x60, 0x66, 0x6c, 0x78, 0x6c, 0x66, 0x00},
++	{0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3c, 0x00},
++	{0x00, 0x00, 0xec, 0xfe, 0xd6, 0xc6, 0xc6, 0x00},
++	{0x00, 0x00, 0x7c, 0x66, 0x66, 0x66, 0x66, 0x00},
++	{0x00, 0x00, 0x3c, 0x66, 0x66, 0x66, 0x3c, 0x00},
++	{0x00, 0x00, 0x7c, 0x66, 0x66, 0x66, 0x7c, 0x60},
++	{0x00, 0x00, 0x3e, 0x66, 0x66, 0x66, 0x3e, 0x06},
++	{0x00, 0x00, 0x7c, 0x66, 0x60, 0x60, 0x60, 0x00},
++	{0x00, 0x00, 0x3e, 0x60, 0x3c, 0x06, 0x7c, 0x00},
++	{0x00, 0x18, 0x7e, 0x18, 0x18, 0x18, 0x0e, 0x00},
++	{0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3e, 0x00},
++	{0x00, 0x00, 0x66, 0x66, 0x66, 0x3c, 0x18, 0x00},
++	{0x00, 0x00, 0xc6, 0xc6, 0xd6, 0x7c, 0x6c, 0x00},
++	{0x00, 0x00, 0x66, 0x3c, 0x18, 0x3c, 0x66, 0x00},
++	{0x00, 0x00, 0x66, 0x66, 0x66, 0x3e, 0x06, 0x7c},
++	{0x00, 0x00, 0x7e, 0x0c, 0x18, 0x30, 0x7e, 0x00},
++	{0x1c, 0x30, 0x30, 0x60, 0x30, 0x30, 0x1c, 0x00},
++	{0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18},
++	{0x38, 0x0c, 0x0c, 0x06, 0x0c, 0x0c, 0x38, 0x00},
++	{0x00, 0x00, 0x60, 0xf2, 0x9e, 0x0c, 0x00, 0x00},
++	{0x3c, 0x42, 0x99, 0x85, 0x85, 0x99, 0x42, 0x3c},
++};
++
++static const char *const x11_predefined[] = {
++	"", "PRIMARY", "SECONDARY", "ARC", "ATOM", "BITMAP", "CARDINAL", "COLORMAP",
++	"CURSOR", "CUT_BUFFER0", "CUT_BUFFER1", "CUT_BUFFER2", "CUT_BUFFER3", "CUT_BUFFER4",
++	"CUT_BUFFER5", "CUT_BUFFER6", "CUT_BUFFER7", "DRAWABLE", "FONT", "INTEGER", "PIXMAP",
++	"POINT", "RECTANGLE", "RESOURCE_MANAGER", "RGB_COLOR_MAP", "RGB_BEST_MAP",
++	"RGB_BLUE_MAP", "RGB_DEFAULT_MAP", "RGB_GRAY_MAP", "RGB_GREEN_MAP", "RGB_RED_MAP",
++	"STRING", "VISUALID", "WINDOW", "WM_COMMAND", "WM_HINTS", "WM_CLIENT_MACHINE",
++	"WM_ICON_NAME", "WM_ICON_SIZE", "WM_NAME", "WM_NORMAL_HINTS", "WM_SIZE_HINTS",
++	"WM_ZOOM_HINTS", "MIN_SPACE", "NORM_SPACE", "MAX_SPACE", "END_SPACE",
++	"SUPERSCRIPT_X", "SUPERSCRIPT_Y", "SUBSCRIPT_X", "SUBSCRIPT_Y", "UNDERLINE_POSITION",
++	"UNDERLINE_THICKNESS", "STRIKEOUT_ASCENT", "STRIKEOUT_DESCENT", "ITALIC_ANGLE",
++	"X_HEIGHT", "QUAD_WIDTH", "WEIGHT", "POINT_SIZE", "RESOLUTION", "COPYRIGHT",
++	"NOTICE", "FONT_NAME", "FAMILY_NAME", "FULL_NAME", "CAP_HEIGHT", "WM_CLASS",
++	"WM_TRANSIENT_FOR"
++};
++
++static void
++x11_set_map(X11Server *s, X11Drawable *d, int mapped)
++{
++	if(d->id == X11_ROOT || d->mapped == mapped)
++		return;
++	d->mapped = mapped;
++	x11_structure(s, d, mapped ? 19 : 18);
++	if(mapped)
++		x11_expose_tree(s, d);
++	s->dirty = 1;
++}
++
++static void
++x11_windows(X11Server *s, unsigned int n)
++{
++	const Uint8 *p = s->request;
++	uint32_t id = x11_u32(s, p + 4), mask;
++	X11Drawable *d = x11_window(s, id);
++	Uint8 r[44] = {0};
++	int w, h, bw, x, y;
++	if(s->opcode == 1) {
++		uint32_t parent = x11_u32(s, p + 8), visual = x11_u32(s, p + 24);
++		int klass = x11_u16(s, p + 22);
++		mask = x11_u32(s, p + 28);
++		if(n != 32u + 4u * x11_count(mask)) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++		if(!x11_new_id(s, id)) { x11_error(s, X11_BAD_ID, id); return; }
++		if(!x11_window(s, parent)) { x11_error(s, X11_BAD_WINDOW, parent); return; }
++		w = x11_u16(s, p + 16);
++		h = x11_u16(s, p + 18);
++		bw = x11_u16(s, p + 20);
++		if(!w || !h || w > X11_SIDE || h > X11_SIDE || bw > X11_SIDE) {
++			x11_error(s, X11_BAD_VALUE, 0); return;
++		}
++		if((p[1] > 1) || (visual && visual != X11_VISUAL) || klass > 2 ||
++		   (klass == 2 && (p[1] || bw))) { x11_error(s, X11_BAD_MATCH, 0); return; }
++		for(int i = 1; i < X11_DRAWABLES; ++i)
++			if(!s->draw[i].id) {
++				d = &s->draw[i];
++				*d = (X11Drawable){.id=id, .parent=parent, .order=++s->order,
++					.x=x11_i16(s,p+12), .y=x11_i16(s,p+14),
++					.w=w, .h=h, .border=bw, .depth=klass != 2};
++				x11_attrs(s, d, mask, p + 32);
++				if(!d->depth || x11_surface(d, w, h))
++					return;
++				*d = (X11Drawable){0};
++				break;
++			}
++		x11_error(s, X11_BAD_ALLOC, 0);
++		return;
++	}
++	if(s->opcode == 14)
++		d = x11_drawable(s, id);
++	if(!d) {
++		x11_error(s, s->opcode == 14 ? X11_BAD_DRAWABLE : X11_BAD_WINDOW, id);
++		return;
++	}
++	switch(s->opcode) {
++	case 2:
++		mask = x11_u32(s, p + 8);
++		if(n != 12u + 4u * x11_count(mask)) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++		x11_attrs(s, d, mask, p + 12);
++		s->dirty = 1;
++		return;
++	case 3:
++		x11_reply(s, r, 12);
++		x11_p32(s, r + 8, d->depth ? X11_VISUAL : 0);
++		x11_p16(s, r + 12, d->depth ? 1 : 2);
++		x11_p32(s, r + 16, 1);
++		r[25] = 1;
++		r[26] = !d->mapped ? 0 : x11_visible(s, d) ? 2 : 1;
++		x11_p32(s, r + 28, X11_CMAP);
++		x11_p32(s, r + 32, d->events);
++		x11_p32(s, r + 36, d->events);
++		x11_write(s, r, sizeof r);
++		return;
++	case 4:
++		if(d->id != X11_ROOT) x11_destroy(s, d);
++		return;
++	case 5:
++		for(int i = 1; i < X11_DRAWABLES; ++i)
++			if(s->draw[i].parent == id) x11_destroy(s, &s->draw[i]);
++		return;
++	case 8: case 10:
++		x11_set_map(s, d, s->opcode == 8);
++		return;
++	case 9: case 11:
++		for(int i = 1; i < X11_DRAWABLES; ++i)
++			if(s->draw[i].parent == id) x11_set_map(s, &s->draw[i], s->opcode == 9);
++		return;
++	case 12: {
++		int stack = -1;
++		uint32_t sibling = 0;
++		const Uint8 *value = p + 12;
++		mask = x11_u16(s, p + 8);
++		if(mask > 127) { x11_error(s, X11_BAD_VALUE, mask); return; }
++		if(n != 12u + 4u * x11_count(mask)) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++		if(id == X11_ROOT) return;
++		x = d->x; y = d->y; w = d->w; h = d->h; bw = d->border;
++		for(int bit = 0; mask; ++bit, mask >>= 1)
++			if(mask & 1) {
++				uint32_t v = x11_u32(s, value);
++				switch(bit) {
++				case 0: x = (Sint16)v; break;
++				case 1: y = (Sint16)v; break;
++				case 2: w = (Uint16)v; break;
++				case 3: h = (Uint16)v; break;
++				case 4: bw = (Uint16)v; break;
++				case 5: sibling = v; break;
++				case 6: stack = v <= 4 ? (int)v : 5; break;
++				}
++				value += 4;
++			}
++		if(!w || !h || w > X11_SIDE || h > X11_SIDE || bw > X11_SIDE || stack > 4) {
++			x11_error(s, X11_BAD_VALUE, 0); return;
++		}
++		X11Drawable *other = x11_window(s, sibling);
++		if(sibling && (!other || other == d || other->parent != d->parent)) {
++			x11_error(s, X11_BAD_MATCH, sibling); return;
++		}
++		int resized = w != d->w || h != d->h;
++		if(resized && d->bits && !x11_surface(d, w, h)) { x11_error(s, X11_BAD_ALLOC, 0); return; }
++		d->x=x; d->y=y; d->w=w; d->h=h; d->border=bw;
++		if(stack >= 0) {
++			unsigned int target = other ? other->order + (stack != 1 && stack != 3) : 1;
++			if(!other && stack != 1 && stack != 3) target = ++s->order;
++			for(int i = 1; i < X11_DRAWABLES; ++i)
++				if(&s->draw[i] != d && s->draw[i].id && s->draw[i].order >= target)
++					++s->draw[i].order;
++			d->order = target;
++			++s->order;
++		}
++		x11_structure(s, d, 22);
++		if(resized) x11_expose(s, d, 0, 0, w, h);
++		s->dirty = 1;
++		return;
++	}
++	case 14:
++		x11_reply(s, r, 0);
++		r[1] = d->depth;
++		x11_p32(s, r + 8, X11_ROOT);
++		x11_p16(s, r + 12, d->x); x11_p16(s, r + 14, d->y);
++		x11_p16(s, r + 16, d->w); x11_p16(s, r + 18, d->h);
++		x11_p16(s, r + 20, d->border);
++		x11_write(s, r, 32);
++		return;
++	case 15: {
++		Uint8 ids[4 * X11_DRAWABLES];
++		unsigned int count = 0;
++		uint32_t last = 0;
++		for(;;) {
++			X11Drawable *next = NULL;
++			for(int i = 1; i < X11_DRAWABLES; ++i) {
++				X11Drawable *child = &s->draw[i];
++				if(child->id && child->parent == id && child->order > last &&
++				   (!next || child->order < next->order)) next = child;
++			}
++			if(!next) break;
++			last = next->order;
++			x11_p32(s, ids + count++ * 4, next->id);
++		}
++		x11_reply(s, r, count * 4);
++		x11_p32(s, r + 8, X11_ROOT); x11_p32(s, r + 12, d->parent);
++		x11_p16(s, r + 16, count);
++		x11_write(s, r, 32); x11_write(s, ids, count * 4);
++		return;
++	}
++	}
++}
++
++static void
++x11_resources(X11Server *s, unsigned int n)
++{
++	const Uint8 *p = s->request;
++	uint32_t id = x11_u32(s, p + 4);
++	X11Drawable *d;
++	X11GC *gc;
++	uint32_t mask;
++	switch(s->opcode) {
++	case 53: case 55: {
++		uint32_t drawable = x11_u32(s, p + 8);
++		d = x11_drawable(s, drawable);
++		if(!x11_new_id(s, id)) { x11_error(s, X11_BAD_ID, id); return; }
++		if(!d || !d->bits) { x11_error(s, X11_BAD_DRAWABLE, drawable); return; }
++		if(s->opcode == 55) {
++			mask = x11_u32(s, p + 12);
++			if(n != 16u + 4u * x11_count(mask)) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++			gc = NULL;
++			for(int i = 0; i < X11_GCS; ++i)
++				if(!s->gc[i].id) { gc = &s->gc[i]; break; }
++			if(!gc) { x11_error(s, X11_BAD_ALLOC, 0); return; }
++			*gc = (X11GC){.id=id,.function=3,.plane=1,.background=1,.exposures=1};
++			x11_gc_values(s, gc, mask, p + 16);
++			return;
++		}
++		int w = x11_u16(s, p + 12), h = x11_u16(s, p + 14);
++		if(p[1] != 1 || !w || !h || w > X11_SIDE || h > X11_SIDE) {
++			x11_error(s, X11_BAD_VALUE, p[1]); return;
++		}
++		for(int i = 1; i < X11_DRAWABLES; ++i)
++			if(!s->draw[i].id) {
++				if(x11_surface(&s->draw[i], w, h)) {
++					s->draw[i].id = id;
++					s->draw[i].depth = 1;
++					return;
++				}
++				break;
++			}
++		x11_error(s, X11_BAD_ALLOC, 0);
++		return;
++	}
++	case 54:
++		d = x11_drawable(s, id);
++		if(!d || x11_window(s, id)) { x11_error(s, X11_BAD_PIXMAP, id); return; }
++		free(d->bits);
++		*d = (X11Drawable){0};
++		return;
++	case 56: case 57: case 58: case 59: case 60:
++		gc = x11_gc(s, id);
++		if(!gc) { x11_error(s, X11_BAD_GC, id); return; }
++		if(s->opcode == 56) {
++			mask = x11_u32(s, p + 8);
++			if(n != 12u + 4u * x11_count(mask)) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++			x11_gc_values(s, gc, mask, p + 12);
++		} else if(s->opcode == 57) {
++			uint32_t dst = x11_u32(s, p + 8);
++			X11GC *target = x11_gc(s, dst);
++			if(!target) { x11_error(s, X11_BAD_GC, dst); return; }
++			mask = x11_u32(s, p + 12);
++			if(mask & 1) target->function = gc->function;
++			if(mask & 2) target->plane = gc->plane;
++			if(mask & 4) target->foreground = gc->foreground;
++			if(mask & 8) target->background = gc->background;
++			if(mask & 16) target->line_width = gc->line_width;
++			if(mask & (1u << 14)) target->font = gc->font;
++			if(mask & (1u << 16)) target->exposures = gc->exposures;
++			if(mask & (1u << 17)) target->clip_x = gc->clip_x;
++			if(mask & (1u << 18)) target->clip_y = gc->clip_y;
++			if(mask & (1u << 19)) {
++				target->clip_enabled=gc->clip_enabled;
++				target->clip_count=gc->clip_count;
++				memcpy(target->clips,gc->clips,sizeof gc->clips);
++			}
++		} else if(s->opcode == 60) {
++			*gc = (X11GC){0};
++		} else if(s->opcode == 59) {
++			if((n-12)%8) { x11_error(s,X11_BAD_LENGTH,0); return; }
++			unsigned int count=(n-12)/8;
++			if(count>X11_CLIPS) { x11_error(s,X11_BAD_ALLOC,0); return; }
++			gc->clip_enabled=1; gc->clip_count=count;
++			gc->clip_x=x11_i16(s,p+8); gc->clip_y=x11_i16(s,p+10);
++			for(unsigned int i=0;i<count;++i) {
++				const Uint8 *rect=p+12+8*i;
++				int x=x11_i16(s,rect), y=x11_i16(s,rect+2);
++				gc->clips[i]=(X11Clip){x,y,x+(int)x11_u16(s,rect+4),
++					y+(int)x11_u16(s,rect+6)};
++			}
++		} else {
++			x11_error(s, X11_BAD_IMPLEMENTATION, 0);
++		}
++		return;
++	}
++}
++
++static void
++x11_line(X11Drawable *d, const X11GC *gc, int x0, int y0, int x1, int y1)
++{
++	int width = x11_max(1, x11_min(gc->line_width, 32));
++	int dx = abs(x1 - x0), dy = abs(y1 - y0);
++	int start = 0, end = dx > dy ? dx : dy;
++	int sx = x0 <= x1 ? 1 : -1, sy = y0 <= y1 ? 1 : -1;
++	if(x11_min(x0, x1) >= d->w + width || x11_min(y0, y1) >= d->h + width ||
++	   x11_max(x0, x1) < -width || x11_max(y0, y1) < -width) return;
++	if(dx >= dy) {
++		start = sx > 0 ? x11_max(0, -width - x0) : x11_max(0, x0 - d->w - width);
++		end = sx > 0 ? x11_min(end, d->w + width - x0) : x11_min(end, x0 + width);
++	} else {
++		start = sy > 0 ? x11_max(0, -width - y0) : x11_max(0, y0 - d->h - width);
++		end = sy > 0 ? x11_min(end, d->h + width - y0) : x11_min(end, y0 + width);
++	}
++	for(int step = start, steps = x11_max(1, x11_max(dx, dy)); step <= end; ++step) {
++		int x = x0 + sx * (int)(((int64_t)step * dx + steps / 2) / steps);
++		int y = y0 + sy * (int)(((int64_t)step * dy + steps / 2) / steps);
++		/* Wide lines use a square brush. Apply each pixel once, even for GXxor. */
++		int prev_x = x0 + sx * (int)(((int64_t)(step - 1) * dx + steps / 2) / steps);
++		int prev_y = y0 + sy * (int)(((int64_t)(step - 1) * dy + steps / 2) / steps);
++		x -= width / 2; y -= width / 2;
++		prev_x -= width / 2; prev_y -= width / 2;
++		for(int j = y; j < y + width; ++j)
++			for(int i = x; i < x + width; ++i)
++				if(step == 0 || i < prev_x || i >= prev_x + width || j < prev_y || j >= prev_y + width)
++					x11_gc_put(d, gc, i, j, gc->foreground, gc->function);
++	}
++}
++
++static void
++x11_text(X11Drawable *d, X11GC *gc, int x, int y, const Uint8 *p,
++	unsigned int count, int wide, int opaque)
++{
++	if(opaque)
++		x11_gc_fill(d, gc, x, y - 7, count * 8, 8, gc->background, 3);
++	for(unsigned int i = 0; i < count; ++i) {
++		int c = wide ? (p[2 * i] << 8) | p[2 * i + 1] : p[i];
++		const Uint8 *glyph = x11_font[(c < 32 || c > 127 ? '?' : c) - 32];
++		for(int row = 0; row < 8; ++row)
++			for(int col = 0; col < 8; ++col)
++				if(glyph[row] & (0x80 >> col))
++					x11_gc_put(d, gc, x + col, y + row - 7, gc->foreground, opaque ? 3 : gc->function);
++		x += 8;
++	}
++}
++
++static void
++x11_copy(X11Server *s, X11Drawable *src, X11Drawable *dst, X11GC *gc)
++{
++	const Uint8 *p = s->request;
++	int sx = x11_i16(s,p+16), sy = x11_i16(s,p+18);
++	int dx = x11_i16(s,p+20), dy = x11_i16(s,p+22);
++	int w = x11_u16(s,p+24), h = x11_u16(s,p+26);
++	int x0 = x11_max(0, x11_max(-sx, -dx)), y0 = x11_max(0, x11_max(-sy, -dy));
++	int x1 = x11_min(w, x11_min(src->w - sx, dst->w - dx));
++	int y1 = x11_min(h, x11_min(src->h - sy, dst->h - dy));
++	int xs = 1, ys = 1;
++	if(src == dst && dy > sy) ys = -1;
++	if(src == dst && dx > sx) xs = -1;
++	if(gc->plane && x1 > x0 && y1 > y0)
++		for(int j = ys > 0 ? y0 : y1 - 1; j >= y0 && j < y1; j += ys)
++			for(int i = xs > 0 ? x0 : x1 - 1; i >= x0 && i < x1; i += xs) {
++				int pixel = x11_pixel(src, sx + i, sy + j);
++				if(s->opcode == 63)
++					pixel = pixel ? gc->foreground : gc->background;
++				x11_gc_put(dst, gc, dx + i, dy + j, pixel, gc->function);
++			}
++	if(gc->exposures) {
++		X11Clip dst_bounds={0,0,dst->w,dst->h};
++		X11Clip area=x11_intersect(dst_bounds,(X11Clip){dx,dy,dx+w,dy+h});
++		X11Clip avail={dx+x0,dy+y0,dx+x1,dy+y1};
++		X11Clip missing[4];
++		int count=0;
++		if(area.x1<area.x2 && area.y1<area.y2) {
++			if(avail.x1>=avail.x2 || avail.y1>=avail.y2)
++				missing[count++]=area;
++			else {
++				if(area.y1<avail.y1) missing[count++]=(X11Clip){area.x1,area.y1,area.x2,avail.y1};
++				if(avail.y2<area.y2) missing[count++]=(X11Clip){area.x1,avail.y2,area.x2,area.y2};
++				if(area.x1<avail.x1) missing[count++]=(X11Clip){area.x1,avail.y1,avail.x1,avail.y2};
++				if(avail.x2<area.x2) missing[count++]=(X11Clip){avail.x2,avail.y1,area.x2,avail.y2};
++			}
++		}
++		Uint8 event[32]={14};
++		x11_p32(s,event+4,dst->id);
++		if(!count) {
++			event[10]=s->opcode;
++			x11_event(s,event);
++		}
++		for(int i=0;i<count;++i) {
++			event[0]=13;
++			x11_p16(s,event+8,missing[i].x1); x11_p16(s,event+10,missing[i].y1);
++			x11_p16(s,event+12,missing[i].x2-missing[i].x1);
++			x11_p16(s,event+14,missing[i].y2-missing[i].y1);
++			x11_p16(s,event+18,count-i-1);
++			event[20]=s->opcode;
++			x11_event(s,event);
++		}
++	}
++	s->dirty = 1;
++}
++
++static void
++x11_image(X11Server *s, X11Drawable *d, X11GC *gc, unsigned int n)
++{
++	const Uint8 *p = s->request;
++	if(s->opcode == 72) {
++		int w = x11_u16(s,p+12), h = x11_u16(s,p+14);
++		int x = x11_i16(s,p+16), y = x11_i16(s,p+18), pad = p[20];
++		size_t stride = ((w + pad + 31u) / 32) * 4;
++		if(p[1] > 2 || p[21] != 1 || pad > 31 || (p[1] == 2 && pad)) {
++			x11_error(s, X11_BAD_MATCH, 0); return;
++		}
++		if(n != 24 + stride * h) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++		if(gc->plane)
++			for(int j = x11_max(0,-y); j < x11_min(h,d->h-y); ++j)
++				for(int i = x11_max(0,-x); i < x11_min(w,d->w-x); ++i) {
++					int bit = (p[24+j*stride+(pad+i)/8] >> ((pad+i)&7)) & 1;
++					int value = p[1] == 0 ? (bit ? gc->foreground : gc->background) : bit;
++					x11_gc_put(d, gc, x+i, y+j, value, gc->function);
++				}
++		s->dirty = 1;
++	} else {
++		Uint8 r[32] = {0}, row[(X11_SIDE + 31) / 8];
++		int x = x11_i16(s,p+8), y = x11_i16(s,p+10);
++		int w = x11_u16(s,p+12), h = x11_u16(s,p+14);
++		int plane = x11_u32(s,p+16) & 1;
++		unsigned int stride = ((w + 31u) / 32) * 4;
++		if(p[1] != 1 && p[1] != 2) { x11_error(s, X11_BAD_VALUE, p[1]); return; }
++		if(x < 0 || y < 0 || x + w > d->w || y + h > d->h) {
++			x11_error(s, X11_BAD_MATCH, 0); return;
++		}
++		if(p[1] == 1 && !plane) stride = 0;
++		x11_reply(s, r, stride * h);
++		r[1] = 1;
++		x11_p32(s, r + 8, x11_window(s,d->id) ? X11_VISUAL : 0);
++		x11_write(s,r,32);
++		for(int j = 0; stride && j < h; ++j) {
++			memset(row, 0, stride);
++			if(plane)
++				for(int i = 0; i < w; ++i)
++					row[i/8] |= x11_pixel(d,x+i,y+j) << (i&7);
++			x11_write(s,row,stride);
++		}
++	}
++}
++
++static void
++x11_polygon(X11Server *s, X11Drawable *d, X11GC *gc, unsigned int n)
++{
++	int x[256], y[256], crossings[256], count = (n - 16) / 4;
++	const Uint8 *p = s->request;
++	if(count > 256) { x11_error(s, X11_BAD_ALLOC, 0); return; }
++	if(count < 3) return;
++	for(int i = 0; i < count; ++i) {
++		x[i] = x11_i16(s,p+16+4*i);
++		y[i] = x11_i16(s,p+18+4*i);
++		if(i && p[13]) { x[i] += x[i-1]; y[i] += y[i-1]; }
++	}
++	for(int row = 0; row < d->h; ++row) {
++		int used = 0;
++		for(int i = 0, j = count - 1; i < count; j = i++)
++			if((y[i] > row) != (y[j] > row)) {
++				int cross = x[i] + (int)((int64_t)(row-y[i])*(x[j]-x[i])/(y[j]-y[i]));
++				int k = used++;
++				while(k && crossings[k-1] > cross) { crossings[k]=crossings[k-1]; --k; }
++				crossings[k] = cross;
++			}
++		for(int i = 1; i < used; i += 2)
++			x11_gc_fill(d,gc,crossings[i-1],row,crossings[i]-crossings[i-1],1,gc->foreground,gc->function);
++	}
++}
++
++static void
++x11_drawing(X11Server *s, unsigned int n)
++{
++	const Uint8 *p = s->request;
++	uint32_t id = x11_u32(s,p+4);
++	X11Drawable *d = x11_drawable(s,id);
++	if(!d || !d->bits) { x11_error(s, X11_BAD_DRAWABLE, id); return; }
++	if(s->opcode == 73) { x11_image(s, d, NULL, n); return; }
++	if(s->opcode == 61) {
++		int x=x11_i16(s,p+8), y=x11_i16(s,p+10), w=x11_u16(s,p+12), h=x11_u16(s,p+14);
++		if(!x11_window(s,id)) { x11_error(s, X11_BAD_WINDOW, id); return; }
++		if(!w) w=d->w-x;
++		if(!h) h=d->h-y;
++		x11_fill(d,x,y,w,h,d->background,3);
++		if(p[1]) {
++			int x0=x11_max(0,x), y0=x11_max(0,y);
++			x11_expose(s,d,x0,y0,x11_min(d->w,x+w)-x0,x11_min(d->h,y+h)-y0);
++		}
++		s->dirty=1;
++		return;
++	}
++	int copy = s->opcode == 62 || s->opcode == 63;
++	uint32_t gid = x11_u32(s,p+(copy ? 12 : 8));
++	X11GC *gc = x11_gc(s,gid);
++	if(!gc) { x11_error(s, X11_BAD_GC, gid); return; }
++	if(copy) {
++		id=x11_u32(s,p+8);
++		X11Drawable *dest=x11_drawable(s,id);
++		if(!dest || !dest->bits) { x11_error(s, X11_BAD_DRAWABLE, id); return; }
++		if(s->opcode == 63 && x11_u32(s,p+28) != 1) { x11_error(s, X11_BAD_VALUE, 0); return; }
++		x11_copy(s,d,dest,gc);
++		return;
++	}
++	if(!gc->plane)
++		return;
++	s->dirty=1;
++	switch(s->opcode) {
++	case 64: case 65: {
++		int x=0, y=0;
++		for(unsigned int k=12; k+4<=n; k+=4) {
++			int nx=x11_i16(s,p+k), ny=x11_i16(s,p+k+2);
++			if(p[1]) { nx+=x; ny+=y; }
++			if(s->opcode == 64) x11_gc_put(d,gc,nx,ny,gc->foreground,gc->function);
++			else if(k>12) x11_line(d,gc,x,y,nx,ny);
++			x=nx; y=ny;
++		}
++		return;
++	}
++	case 66: case 67: case 70:
++		if(n % 8 != 4) { x11_error(s, X11_BAD_LENGTH, 0); return; }
++		for(unsigned int k=12; k+8<=n; k+=8) {
++			int x=x11_i16(s,p+k), y=x11_i16(s,p+k+2);
++			int w=x11_u16(s,p+k+4), h=x11_u16(s,p+k+6);
++			if(s->opcode == 66)
++				x11_line(d,gc,x,y,(Sint16)w,(Sint16)h);
++			else if(s->opcode == 70)
++				x11_gc_fill(d,gc,x,y,w,h,gc->foreground,gc->function);
++			else {
++				x11_line(d,gc,x,y,x+w,y);
++				if(h) x11_line(d,gc,x,y+h,x+w,y+h);
++				if(h > 1) {
++					x11_line(d,gc,x,y+1,x,y+h-1);
++					if(w) x11_line(d,gc,x+w,y+1,x+w,y+h-1);
++				}
++			}
++		}
++		return;
++	case 69:
++		x11_polygon(s,d,gc,n);
++		return;
++	case 72:
++		x11_image(s,d,gc,n);
++		return;
++	case 74: case 75: {
++		int wide = s->opcode == 75;
++		int x=x11_i16(s,p+12), y=x11_i16(s,p+14);
++		for(unsigned int k=16; k+2<=n;) {
++			unsigned int len=p[k++];
++			if(len==255) {
++				if(n-k<4) { x11_error(s,X11_BAD_LENGTH,0); return; }
++				k+=4;
++				continue;
++			}
++			x+=(Sint8)p[k++];
++			if(len*(1+wide)>n-k) { x11_error(s,X11_BAD_LENGTH,0); return; }
++			x11_text(d,gc,x,y,p+k,len,wide,0);
++			x+=len*8; k+=len*(1+wide);
++		}
++		return;
++	}
++	case 76: case 77: {
++		int wide = s->opcode == 77;
++		if(n!=16+x11_pad(p[1]*(1+wide))) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		x11_text(d,gc,x11_i16(s,p+12),x11_i16(s,p+14),p+16,p[1],wide,1);
++		return;
++	}
++	}
++}
++
++static void
++x11_atoms(X11Server *s, unsigned int n)
++{
++	const Uint8 *p=s->request;
++	Uint8 r[32]={0};
++	uint32_t atom=x11_u32(s,p+4);
++	x11_reply(s,r,0);
++	if(s->opcode == 16) {
++		unsigned int len=x11_u16(s,p+4);
++		if(n != 8+x11_pad(len)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		if(!len || len>=sizeof s->atoms[0] || memchr(p+8,0,len)) {
++			x11_error(s,X11_BAD_VALUE,len); return;
++		}
++		for(atom=1; atom<=s->atom_count; ++atom)
++			if(strlen(s->atoms[atom])==len && !memcmp(s->atoms[atom],p+8,len))
++				break;
++		if(atom>s->atom_count) {
++			if(p[1]) atom=0;
++			else {
++				if(atom==X11_ATOMS) { x11_error(s,X11_BAD_ALLOC,0); return; }
++				memcpy(s->atoms[atom],p+8,len);
++				s->atom_count=atom;
++			}
++		}
++		x11_p32(s,r+8,atom);
++		x11_write(s,r,32);
++	} else {
++		if(!atom || atom>s->atom_count) { x11_error(s,X11_BAD_ATOM,atom); return; }
++		unsigned int len=(unsigned int)strlen(s->atoms[atom]);
++		x11_reply(s,r,len);
++		x11_p16(s,r+8,len);
++		x11_write(s,r,32);
++		x11_extra(s,s->atoms[atom],len);
++	}
++}
++
++static void
++x11_property_event(X11Server *s, X11Drawable *d, uint32_t atom, int deleted)
++{
++	Uint8 e[32]={28};
++	if(!(d->events & X11_PROPERTY)) return;
++	x11_p32(s,e+4,d->id);
++	x11_p32(s,e+8,atom);
++	x11_p32(s,e+12,(uint32_t)fenster_time());
++	e[16]=deleted;
++	x11_event(s,e);
++}
++
++static void
++x11_properties(X11Server *s, unsigned int n)
++{
++	const Uint8 *p=s->request;
++	uint32_t id=x11_u32(s,p+4), atom=0, type=0;
++	X11Drawable *d=x11_window(s,id);
++	X11Property *prop=NULL, *empty=NULL;
++	Uint8 r[32]={0};
++	if(!d) { x11_error(s,X11_BAD_WINDOW,id); return; }
++	if(s->opcode != 21) {
++		atom=x11_u32(s,p+8);
++		if(!atom || atom>s->atom_count) { x11_error(s,X11_BAD_ATOM,atom); return; }
++	}
++	if(d->properties)
++		for(int i=0; i<X11_PROPERTIES; ++i) {
++			if(atom && d->properties[i].atom==atom) prop=&d->properties[i];
++			if(!d->properties[i].atom && !empty) empty=&d->properties[i];
++		}
++	switch(s->opcode) {
++	case 18: {
++		unsigned int fmt=p[16], unit=fmt/8;
++		uint32_t count=x11_u32(s,p+20);
++		type=x11_u32(s,p+12);
++		if(!type || type>s->atom_count) { x11_error(s,X11_BAD_ATOM,type); return; }
++		if((fmt!=8 && fmt!=16 && fmt!=32) || p[1]>2) { x11_error(s,X11_BAD_VALUE,fmt); return; }
++		if(count>(n-24)/unit || n!=24+x11_pad(count*unit)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		unsigned int bytes=count*unit, old=prop && p[1] ? prop->size : 0;
++		if(prop && p[1] && (prop->type!=type || prop->format!=fmt)) {
++			x11_error(s,X11_BAD_MATCH,0); return;
++		}
++		if(bytes+old>sizeof ((X11Property *)0)->data) { x11_error(s,X11_BAD_ALLOC,0); return; }
++		if(!d->properties) {
++			d->properties=calloc(X11_PROPERTIES,sizeof *d->properties);
++			empty=d->properties;
++		}
++		if(!prop) prop=empty;
++		if(!prop) { x11_error(s,X11_BAD_ALLOC,0); return; }
++		if(p[1]==1 && old) memmove(prop->data+bytes,prop->data,old);
++		memcpy(prop->data+(p[1]==2 ? old : 0),p+24,bytes);
++		prop->atom=atom; prop->type=type; prop->format=fmt; prop->size=bytes+old;
++		x11_property_event(s,d,atom,0);
++		return;
++	}
++	case 19:
++		if(prop) { prop->atom=0; x11_property_event(s,d,atom,1); }
++		return;
++	case 20: {
++		type=x11_u32(s,p+12);
++		if(type>s->atom_count) { x11_error(s,X11_BAD_ATOM,type); return; }
++		if(!prop) { x11_reply(s,r,0); x11_write(s,r,32); return; }
++		r[1]=prop->format;
++		x11_p32(s,r+8,prop->type);
++		if(type && type!=prop->type) {
++			x11_reply(s,r,0); x11_p32(s,r+12,prop->size); x11_write(s,r,32); return;
++		}
++		uint32_t offset=x11_u32(s,p+16), length=x11_u32(s,p+20);
++		if(offset>prop->size/4) { x11_error(s,X11_BAD_VALUE,offset); return; }
++		unsigned int avail=prop->size-4*offset, bytes=length<avail/4 ? 4*length : avail;
++		if(avail%4 && length==avail/4) bytes=4*length;
++		x11_reply(s,r,bytes);
++		x11_p32(s,r+12,avail-bytes);
++		x11_p32(s,r+16,bytes/(prop->format/8));
++		x11_write(s,r,32); x11_extra(s,prop->data+4*offset,bytes);
++		if(p[1] && bytes==avail) { prop->atom=0; x11_property_event(s,d,atom,1); }
++		return;
++	}
++	case 21: {
++		Uint8 atoms[4*X11_PROPERTIES];
++		unsigned int count=0;
++		if(d->properties)
++			for(int i=0;i<X11_PROPERTIES;++i)
++				if(d->properties[i].atom)
++					x11_p32(s,atoms+4*count++,d->properties[i].atom);
++		x11_reply(s,r,4*count); x11_p16(s,r+8,count);
++		x11_write(s,r,32); x11_write(s,atoms,4*count);
++		return;
++	}
++	}
++}
++
++static const char x11_font_name[] = "-misc-fixed-medium-r-normal--8-80-75-75-c-80-iso8859-1";
++
++static int
++x11_font_match(const Uint8 *pattern, unsigned int len, const char *name)
++{
++	unsigned int i=0, j=0, star=0, next=0;
++	int wildcard=0;
++	while(name[j]) {
++		if(i<len && pattern[i]=='*') {
++			wildcard=1; star=++i; next=j;
++		} else if(i<len && (pattern[i]=='?' || tolower(pattern[i])==name[j])) {
++			++i; ++j;
++		} else if(wildcard) {
++			i=star; j=++next;
++		} else {
++			return 0;
++		}
++	}
++	while(i<len && pattern[i]=='*') ++i;
++	return i==len;
++}
++
++static int
++x11_fixed_name(const Uint8 *name, unsigned int len)
++{
++	static const char *const names[]={"fixed","cursor","6x13","7x13","8x13","9x15","6x10","8x8","9x15bold"};
++	if(x11_font_match(name,len,x11_font_name)) return 1;
++	for(unsigned int i=0;i<sizeof names/sizeof names[0];++i)
++		if(x11_font_match(name,len,names[i])) return 1;
++	return 0;
++}
++
++static void
++x11_font_reply(X11Server *s, Uint8 *r, unsigned int extra)
++{
++	x11_reply(s,r,28+extra);
++	for(int i=8;i<=24;i+=16) {
++		x11_p16(s,r+i+2,8); x11_p16(s,r+i+4,8);
++		x11_p16(s,r+i+6,7); x11_p16(s,r+i+8,1);
++	}
++	x11_p16(s,r+40,32); x11_p16(s,r+42,127);
++	x11_p16(s,r+44,'?');
++	r[51]=1;
++	x11_p16(s,r+52,7); x11_p16(s,r+54,1);
++}
++
++static void
++x11_fonts(X11Server *s,unsigned int n)
++{
++	const Uint8 *p=s->request;
++	uint32_t id=x11_u32(s,p+4), *slot;
++	Uint8 r[60]={0};
++	switch(s->opcode) {
++	case 45: {
++		unsigned int len=x11_u16(s,p+8);
++		if(n!=12+x11_pad(len)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		if(!x11_new_id(s,id)) { x11_error(s,X11_BAD_ID,id); return; }
++		if(!x11_fixed_name(p+12,len)) { x11_error(s,X11_BAD_NAME,0); return; }
++		slot=x11_slot(s->fonts,0);
++		if(!slot) { x11_error(s,X11_BAD_ALLOC,0); return; }
++		*slot=id;
++		return;
++	}
++	case 46:
++		slot=id ? x11_slot(s->fonts,id) : NULL;
++		if(!slot) { x11_error(s,X11_BAD_FONT,id); return; }
++		*slot=0;
++		return;
++	case 47: case 48:
++		if((!id || !x11_slot(s->fonts,id)) && !x11_gc(s,id)) { x11_error(s,X11_BAD_FONT,id); return; }
++		if(s->opcode==47) {
++			x11_font_reply(s,r,0); x11_write(s,r,60);
++		} else {
++			x11_reply(s,r,0);
++			if(p[1]>1 || (p[1] && n==8)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++			unsigned int width=8*((n-8)/2-p[1]);
++			x11_p16(s,r+8,7); x11_p16(s,r+10,1);
++			x11_p16(s,r+12,7); x11_p16(s,r+14,1);
++			x11_p32(s,r+16,width); x11_p32(s,r+24,width);
++			x11_write(s,r,32);
++		}
++		return;
++	case 49: case 50: {
++		unsigned int len=x11_u16(s,p+6), namelen=sizeof x11_font_name-1;
++		if(n!=8+x11_pad(len)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		int found=x11_u16(s,p+4) && x11_fixed_name(p+8,len);
++		if(s->opcode==49) {
++			x11_reply(s,r,found ? 1+namelen : 0); x11_p16(s,r+8,found);
++			x11_write(s,r,32);
++			if(found) {
++				Uint8 entry[sizeof x11_font_name]={0};
++				entry[0]=namelen;
++				memcpy(entry+1,x11_font_name,namelen);
++				x11_extra(s,entry,sizeof entry);
++			}
++		} else {
++			if(found) {
++				x11_font_reply(s,r,namelen); r[1]=namelen;
++				x11_write(s,r,60); x11_extra(s,x11_font_name,namelen);
++			}
++			memset(r,0,sizeof r);
++			x11_reply(s,r,28); x11_write(s,r,60);
++		}
++		return;
++	}
++	}
++}
++
++static int
++x11_rgb_name(const Uint8 *p, unsigned int n, int *red, int *green, int *blue)
++{
++	static const struct { const char *name; int r,g,b; } colors[]={
++		{"black",0,0,0},{"white",255,255,255},{"gray",190,190,190},{"grey",190,190,190},
++		{"red",255,0,0},{"green",0,255,0},{"blue",0,0,255},{"yellow",255,255,0},
++		{"cyan",0,255,255},{"magenta",255,0,255},{"navy",0,0,128},{"lightgray",211,211,211},
++		{"lightgrey",211,211,211},{"gray50",127,127,127},{"grey50",127,127,127}
++	};
++	char name[32];
++	unsigned int len=0;
++	for(unsigned int i=0;i<n;++i)
++		if(p[i]!=' ') {
++			if(len==sizeof name-1) return 0;
++			name[len++]=(char)tolower(p[i]);
++		}
++	name[len]=0;
++	for(unsigned int i=0;i<sizeof colors/sizeof colors[0];++i)
++		if(!strcmp(name,colors[i].name)) {
++			*red=colors[i].r*257; *green=colors[i].g*257; *blue=colors[i].b*257;
++			return 1;
++		}
++	return 0;
++}
++
++static void
++x11_colors(X11Server *s,unsigned int n)
++{
++	const Uint8 *p=s->request;
++	uint32_t cmap=x11_u32(s,p+4);
++	Uint8 r[32]={0};
++	int red,green,blue,bw;
++	if(cmap!=X11_CMAP) { x11_error(s,X11_BAD_COLORMAP,cmap); return; }
++	x11_reply(s,r,0);
++	if(s->opcode==88) return;
++	if(s->opcode==91) {
++		unsigned int count=(n-8)/4;
++		Uint8 c[8]={0};
++		for(unsigned int i=0;i<count;++i)
++			if(x11_u32(s,p+8+4*i)>1) { x11_error(s,X11_BAD_VALUE,0); return; }
++		x11_reply(s,r,count*8); x11_p16(s,r+8,count); x11_write(s,r,32);
++		for(unsigned int i=0;i<count;++i) {
++			bw=x11_u32(s,p+8+4*i) ? 65535 : 0;
++			x11_p16(s,c,bw); x11_p16(s,c+2,bw); x11_p16(s,c+4,bw);
++			x11_write(s,c,8);
++		}
++		return;
++	}
++	if(s->opcode==84) {
++		red=x11_u16(s,p+8); green=x11_u16(s,p+10); blue=x11_u16(s,p+12);
++	} else {
++		unsigned int len=x11_u16(s,p+8);
++		if(n!=12+x11_pad(len)) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		if(!x11_rgb_name(p+12,len,&red,&green,&blue)) { x11_error(s,X11_BAD_NAME,0); return; }
++	}
++	bw=(30*red+59*green+11*blue>=32768*100) ? 65535 : 0;
++	if(s->opcode==84) {
++		x11_p16(s,r+8,bw); x11_p16(s,r+10,bw); x11_p16(s,r+12,bw);
++		x11_p32(s,r+16,bw!=0);
++	} else {
++		unsigned int off=s->opcode==85 ? 12 : 8;
++		if(s->opcode==85) x11_p32(s,r+8,bw!=0);
++		x11_p16(s,r+off,red); x11_p16(s,r+off+2,green); x11_p16(s,r+off+4,blue);
++		x11_p16(s,r+off+6,bw); x11_p16(s,r+off+8,bw); x11_p16(s,r+off+10,bw);
++	}
++	x11_write(s,r,32);
++}
++
++static void
++x11_controls(X11Server *s, unsigned int n)
++{
++	const Uint8 *p=s->request;
++	Uint8 r[32]={0};
++	uint32_t id=x11_u32(s,p+4);
++	X11Drawable *d;
++	x11_reply(s,r,0);
++	switch(s->opcode) {
++	case 22:
++		/* Clipboard ownership is outside the single-client display. */
++		x11_error(s,X11_BAD_IMPLEMENTATION,0);
++		return;
++	case 23:
++		x11_write(s,r,32);
++		return;
++	case 24: {
++		Uint8 e[32]={31};
++		d=x11_window(s,id);
++		if(!d) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		x11_p32(s,e+4,x11_u32(s,p+20));
++		x11_p32(s,e+8,id);
++		x11_p32(s,e+12,x11_u32(s,p+8));
++		x11_p32(s,e+16,x11_u32(s,p+12));
++		x11_event(s,e);
++		return;
++	}
++	case 25: {
++		d=x11_window(s,id==0 ? x11_hit(s,&s->draw[0],s->mouse_x,s->mouse_y)->id :
++			id==1 ? s->focus : id);
++		unsigned int mask=x11_u32(s,p+8);
++		if(!d) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		while(d && mask && !(d->events & mask))
++			d=p[1] ? x11_window(s,d->parent) : NULL;
++		if(d) {
++			memcpy(r,p+12,32);
++			r[0]=0x80 | (r[0]&0x7f);
++			x11_event(s,r);
++		}
++		return;
++	}
++	case 26:
++		d=x11_window(s,id);
++		if(!d) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		if(!x11_visible(s,d)) r[1]=3;
++		else if(p[10]!=1 || p[11]!=1 || x11_u32(s,p+12)) r[1]=2;
++		else {
++			s->grab=id;
++			s->grab_mask=x11_u16(s,p+8);
++			s->grab_owner=p[1]!=0;
++			s->temporary_grab=0;
++		}
++		x11_write(s,r,32);
++		return;
++	case 27:
++		s->grab=0;
++		return;
++	case 28: case 29: {
++		int button=s->opcode==28 ? p[20] : p[1];
++		int mods=x11_u16(s,p+(s->opcode==28 ? 22 : 8));
++		X11Grab *slot=NULL;
++		if(!x11_window(s,id)) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		if(s->opcode==29) {
++			for(int i=0;i<X11_GRABS;++i)
++				if(s->passive[i].window==id && (!button || s->passive[i].button==button) &&
++				   (mods==0x8000 || s->passive[i].mods==mods)) s->passive[i].window=0;
++			return;
++		}
++		if(p[10]!=1 || p[11]!=1 || x11_u32(s,p+12)) {
++			x11_error(s,X11_BAD_IMPLEMENTATION,0); return;
++		}
++		for(int i=0;i<X11_GRABS;++i)
++			if(s->passive[i].window==id && s->passive[i].button==button && s->passive[i].mods==mods) {
++				slot=&s->passive[i]; break;
++			} else if(!slot && !s->passive[i].window) slot=&s->passive[i];
++		if(!slot) { x11_error(s,X11_BAD_ALLOC,0); return; }
++		*slot=(X11Grab){id,x11_u16(s,p+8),button,mods,p[1]!=0};
++		return;
++	}
++	case 38: {
++		int x,y;
++		d=x11_window(s,id);
++		if(!d) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		x11_origin(s,d,&x,&y);
++		X11Drawable *hit=x11_hit(s,d,s->mouse_x-x,s->mouse_y-y);
++		while(hit->parent && hit->parent!=id && hit!=d) hit=x11_window(s,hit->parent);
++		int mods=s->window.mod;
++		r[1]=1;
++		x11_p32(s,r+8,X11_ROOT); x11_p32(s,r+12,hit!=d ? hit->id : 0);
++		x11_p16(s,r+16,s->mouse_x); x11_p16(s,r+18,s->mouse_y);
++		x11_p16(s,r+20,s->mouse_x-x); x11_p16(s,r+22,s->mouse_y-y);
++		x11_p16(s,r+24,(mods&1?4:0)|(mods&2?1:0)|(mods&4?8:0)|
++			(s->buttons ? 1<<(7+s->buttons) : 0));
++		x11_write(s,r,32);
++		return;
++	}
++	case 40: {
++		int sx,sy,dx,dy;
++		uint32_t dst=x11_u32(s,p+8);
++		d=x11_window(s,id);
++		X11Drawable *target=x11_window(s,dst);
++		if(!d || !target) { x11_error(s,X11_BAD_WINDOW,d ? dst : id); return; }
++		x11_origin(s,d,&sx,&sy); x11_origin(s,target,&dx,&dy);
++		dx=sx-dx+x11_i16(s,p+12); dy=sy-dy+x11_i16(s,p+14);
++		X11Drawable *hit=x11_hit(s,target,dx,dy);
++		while(hit->parent && hit->parent!=dst && hit!=target) hit=x11_window(s,hit->parent);
++		r[1]=1;
++		x11_p32(s,r+8,hit!=target ? hit->id : 0);
++		x11_p16(s,r+12,dx); x11_p16(s,r+14,dy);
++		x11_write(s,r,32);
++		return;
++	}
++	case 42:
++		if(id>1 && !x11_window(s,id)) { x11_error(s,X11_BAD_WINDOW,id); return; }
++		s->focus=id;
++		return;
++	case 43:
++		x11_p32(s,r+8,s->focus);
++		x11_write(s,r,32);
++		return;
++	case 44: {
++		Uint8 keys[32]={0};
++		for(int key=0;key<128;++key) {
++			int code=(key>='A'&&key<='Z' ? key+'a'-'A' : key)+X11_KEY_MIN;
++			if(s->keymap[key]) keys[code/8]|=1<<(code&7);
++		}
++		x11_reply(s,r,8); x11_write(s,r,8); x11_write(s,keys,32);
++		return;
++	}
++	case 97:
++		d=x11_drawable(s,id);
++		if(!d) { x11_error(s,X11_BAD_DRAWABLE,id); return; }
++		x11_p16(s,r+8,x11_u16(s,p+8)); x11_p16(s,r+10,x11_u16(s,p+10));
++		x11_write(s,r,32);
++		return;
++	case 98:
++		if(n!=8+x11_pad(x11_u16(s,p+4))) { x11_error(s,X11_BAD_LENGTH,0); return; }
++		x11_write(s,r,32);
++		return;
++	case 99:
++		x11_write(s,r,32);
++		return;
++	case 101: {
++		Uint8 keysyms[8];
++		int first=p[4], count=p[5];
++		if(first<X11_KEY_MIN || !count || first+count-1>X11_KEY_MAX) {
++			x11_error(s,X11_BAD_VALUE,first); return;
++		}
++		x11_reply(s,r,8*count); r[1]=2;
++		x11_write(s,r,32);
++		for(int i=0;i<count;++i) {
++			int key=first+i-X11_KEY_MIN;
++			uint32_t a=x11_keysym(key), b=0;
++			if(key>='a'&&key<='z') b=key-'a'+'A';
++			else if(a && key>=32&&key<=126) b=translate_ascii(key,1);
++			x11_p32(s,keysyms,a); x11_p32(s,keysyms+4,b==a ? 0 : b);
++			x11_write(s,keysyms,8);
++		}
++		return;
++	}
++	case 103: {
++		Uint8 auto_repeat[32]={0};
++		x11_reply(s,r,20); r[1]=0;
++		x11_p16(s,r+14,400); x11_p16(s,r+16,100);
++		x11_write(s,r,20); x11_write(s,auto_repeat,32);
++		return;
++	}
++	case 117: {
++		const Uint8 mapping[3]={1,2,3};
++		x11_reply(s,r,3); r[1]=3; x11_write(s,r,32); x11_extra(s,mapping,3);
++		return;
++	}
++	case 119: {
++		const Uint8 modifiers[8]={25+X11_KEY_MIN,0,26+X11_KEY_MIN,28+X11_KEY_MIN};
++		x11_reply(s,r,8); r[1]=1; x11_write(s,r,32); x11_write(s,modifiers,8);
++		return;
++	}
++	}
++}
++
++static void
++x11_dispatch(X11Server *s, unsigned int n)
++{
++	/* A minimum length is required before any field is decoded. */
++	static const Uint8 minimum[128]={
++		[1]=32,[2]=12,[3]=8,[4]=8,[5]=8,[8]=8,[9]=8,[10]=8,[11]=8,[12]=12,[14]=8,[15]=8,
++		[16]=8,[17]=8,[18]=24,[19]=12,[20]=24,[21]=8,[22]=16,[23]=8,[24]=24,[25]=44,
++		[26]=24,[27]=8,[28]=24,[29]=12,[38]=8,[40]=16,[42]=12,[43]=4,[44]=4,
++		[45]=12,[46]=8,[47]=8,[48]=8,[49]=8,[50]=8,
++		[53]=16,[54]=8,[55]=16,[56]=12,[57]=16,[58]=12,[59]=12,[60]=8,
++		[61]=16,[62]=28,[63]=32,[64]=12,[65]=12,[66]=12,[67]=12,[69]=16,[70]=12,
++		[72]=24,[73]=20,[74]=16,[75]=16,[76]=16,[77]=16,
++		[84]=16,[85]=12,[88]=12,[91]=8,[92]=12,[93]=32,[94]=32,[95]=8,[96]=20,
++		[97]=12,[98]=8,[99]=4,[101]=8,[103]=4,[104]=4,[112]=4,[115]=4,
++		[117]=4,[119]=4,[127]=4
++	};
++	static const Uint8 variable[128]={
++		[1]=1,[2]=1,[12]=1,[16]=1,[18]=1,[45]=1,[48]=1,[49]=1,[50]=1,
++		[55]=1,[56]=1,[58]=1,[59]=1,[64]=1,[65]=1,[66]=1,[67]=1,[69]=1,[70]=1,
++		[72]=1,[74]=1,[75]=1,[76]=1,[77]=1,[85]=1,[88]=1,[91]=1,[92]=1,[98]=1,[127]=1
++	};
++	const Uint8 *p=s->request;
++	unsigned int op=s->opcode=p[0], min=op<128 ? minimum[op] : 0;
++	++s->sequence;
++	if(!min) { x11_error(s,X11_BAD_REQUEST,0); return; }
++	if(n<min || (n!=min && !variable[op])) { x11_error(s,X11_BAD_LENGTH,0); return; }
++	if(op<=15) x11_windows(s,n);
++	else if(op<=17) x11_atoms(s,n);
++	else if(op<=21) x11_properties(s,n);
++	else if(op>=45 && op<=50) x11_fonts(s,n);
++	else if(op>=53 && op<=60) x11_resources(s,n);
++	else if(op>=61 && op<=77) x11_drawing(s,n);
++	else if(op>=84 && op<=92) x11_colors(s,n);
++	else if(op>=93 && op<=96) {
++		uint32_t id=x11_u32(s,p+4);
++		uint32_t *slot=x11_slot(s->cursors,id);
++		if(op==93 || op==94) {
++			if(!x11_new_id(s,id)) { x11_error(s,X11_BAD_ID,id); return; }
++			slot=x11_slot(s->cursors,0);
++			if(!slot) { x11_error(s,X11_BAD_ALLOC,0); return; }
++			*slot=id;
++		} else if(!id || !slot) x11_error(s,X11_BAD_CURSOR,id);
++		else if(op==95) *slot=0;
++	} else if(op!=104 && op!=112 && op!=115 && op!=127) x11_controls(s,n);
++}
++
++static void
++x11_byte(X11Server *s, int byte)
++{
++	Uint8 *p=s->request;
++	if(byte==EOF) { s->closed=1; return; }
++	p[s->have++]=byte;
++	if(s->have!=s->need)
++		return;
++	if(!s->setup) {
++		if(s->have==12) {
++			if(p[0]!='B' && p[0]!='l') { s->closed=1; return; }
++			s->big=p[0]=='B';
++			unsigned int len=12+x11_pad(x11_u16(s,p+6))+x11_pad(x11_u16(s,p+8));
++			if(x11_u16(s,p+2)!=11 || x11_u16(s,p+4) || len>sizeof s->request) {
++				Uint8 error[8]={0};
++				x11_p16(s,error+2,11);
++				x11_write(s,error,8);
++				s->closed=1;
++				return;
++			}
++			if(len>12) { s->need=len; return; }
++		}
++		x11_setup(s);
++		s->setup=1;
++	} else {
++		if(s->have==4) {
++			unsigned int len=4*x11_u16(s,p+2);
++			if(len<4 || len>sizeof s->request) {
++				s->opcode=p[0];
++				++s->sequence;
++				x11_error(s,X11_BAD_LENGTH,0);
++				s->closed=1;
++				return;
++			}
++			if(len>4) { s->need=len; return; }
++		}
++		x11_dispatch(s,s->have);
++	}
++	s->have=0;
++	s->need=4;
++}
++
++static int
++x11_run(void)
++{
++	static X11Server server;
++	X11Server *s=&server;
++	int result=0;
++	s->window=(struct fenster){.title="UxnFenster X11",.width=X11_W,.height=X11_H,.buf=s->pixels};
++	s->draw[0]=(X11Drawable){.id=X11_ROOT,.mapped=1,.depth=1};
++	if(!x11_surface(s->draw,X11_W,X11_H))
++		return 1;
++	if(fenster_open(&s->window)!=0) {
++		free(s->draw[0].bits);
++		fputs("X11 server: could not open the Fenster window\n",stderr);
++		return 1;
++	}
++#ifdef _WIN32
++	_setmode(_fileno(stdin),_O_BINARY);
++	_setmode(_fileno(stdout),_O_BINARY);
++#else
++	signal(SIGPIPE,SIG_IGN);
++#endif
++	s->need=12; s->dirty=1; s->focus=X11_ROOT;
++	s->atom_count=sizeof x11_predefined/sizeof x11_predefined[0]-1;
++	for(unsigned int i=1;i<=s->atom_count;++i)
++		strcpy(s->atoms[i],x11_predefined[i]);
++	stdin_start();
++	while(!s->closed && fenster_loop(&s->window)==0) {
++		int c, handled=0;
++		/* Limit work per frame so continuous client input leaves time for UI events. */
++		for(;handled<8192 && !s->closed && stdin_pop(&c);++handled)
++			x11_byte(s,c);
++		if(s->setup && !s->closed) x11_poll_input(s);
++		if(fflush(stdout)==EOF) { result=1; break; }
++		if(s->dirty) {
++			x11_composite(s,s->draw,0,0,(X11Clip){0,0,X11_W,X11_H});
++			s->dirty=0;
++		}
++		fenster_sleep(handled ? 1 : 8);
++	}
++	stdin_stop();
++	fenster_close(&s->window);
++	for(int i=0;i<X11_DRAWABLES;++i) {
++		free(s->draw[i].bits);
++		free(s->draw[i].properties);
++	}
++	return result;
++}
++
++#endif
+diff --git a/misc/MinimalX11DisplayServer.txt b/misc/MinimalX11DisplayServer.txt
+index 5cb82dd..31b02d7 100644
+--- a/misc/MinimalX11DisplayServer.txt
++++ b/misc/MinimalX11DisplayServer.txt
+@@ -1,3 +1,36 @@
++Running the UxnFenster X11 server
++================================
++
++Build uxn-fenster using README.txt. Keep minimal_x11.h next to uxn_fenster.c.
++With the host graphical display available, run this listener:
++
++  socat TCP4-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork EXEC:"./uxn-fenster --x11",pipes
++
++From another shell, connect a client to X display :1:
++
++  DISPLAY=127.0.0.1:1 xdpyinfo
++  DISPLAY=127.0.0.1:1 xmessage -xrm '*international:false' -xrm '*font:fixed' 'Hello X11'
++
++Leave the listener's own DISPLAY pointing at the host display. Each accepted
++connection opens a separate Fenster window and gets its own resources and
++root. Closing either end ends that session. The setup accepts both X11 byte
++orders. The bridge uses a binary stream without a PTY or stderr redirection.
++The server does not authenticate clients, so keep the listener on loopback.
++
++The server is a native --x11 mode of the same emulator executable. It uses
++the Console input queue and Fenster backend. It has a 320x240 StaticGray
++root, bit-packed window and pixmap backing stores, a fixed ASCII bitmap font
++and bounded resource and request tables. Its core subset covers window
++management, GCs, basic drawing, image transfer, atoms, window properties,
++and keyboard and pointer events. Click a window to focus it. Alt+click is
++the right mouse button. The native implementation draws with a subset of GC
++attributes and has no X extensions, shared desktop, or window manager.
++
++With DISPLAY set to the host graphical display, run the wire tests with:
++
++  python3 misc/test_minimal_x11.py
++
++
+ socat SSL server
+ ================
+ 
+diff --git a/misc/test_minimal_x11.py b/misc/test_minimal_x11.py
+new file mode 100644
+index 0000000..13cf96f
+--- /dev/null
++++ b/misc/test_minimal_x11.py
+@@ -0,0 +1,149 @@
++#!/usr/bin/env python3
++"""Exercise the native X11 mode. Run from the repository root with DISPLAY set."""
++import os
++import select
++import struct
++import subprocess
++import sys
++import time
++
++ROOT = 0x100
++WINDOW = 0x200001
++PIXMAP = 0x200002
++GC = 0x200003
++FONT = 0x200004
++
++
++def receive(proc, count):
++    result = bytearray()
++    deadline = time.monotonic() + 5
++    while len(result) < count:
++        wait = max(0, deadline - time.monotonic())
++        if not select.select([proc.stdout], [], [], wait)[0]:
++            raise TimeoutError(f"received {len(result)} of {count} bytes")
++        data = os.read(proc.stdout.fileno(), count - len(result))
++        if not data:
++            raise EOFError(f"received {len(result)} of {count} bytes")
++        result.extend(data)
++    return bytes(result)
++
++
++def exercise(executable, order, marker):
++    with subprocess.Popen(
++        [executable, "--x11"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
++    ) as proc:
++        def pack(fmt, *values):
++            return struct.pack(order + fmt, *values)
++
++        def unpack(fmt, data, offset):
++            return struct.unpack_from(order + fmt, data, offset)
++
++        def send(data):
++            buffer = memoryview(data)
++            while buffer:
++                buffer = buffer[proc.stdin.write(buffer):]
++
++        def request(code, detail, body=b""):
++            assert len(body) % 4 == 0
++            return pack("BBH", code, detail, 1 + len(body) // 4) + body
++
++        def response(expected=1):
++            header = receive(proc, 32)
++            assert header[0] == expected, header.hex()
++            extra = 4 * unpack("I", header, 4)[0] if expected == 1 else 0
++            return header, receive(proc, extra)
++
++        try:
++            setup = marker + b"\0" + pack("HHHHH", 11, 0, 3, 5, 0)
++            for part in (setup[:1], setup[1:], b"foo\0", b"token\0\0\0"):
++                send(part)
++            prefix = receive(proc, 8)
++            assert prefix[0] == 1
++            reply = receive(proc, 4 * unpack("H", prefix, 6)[0])
++            assert unpack("II", reply, 4) == (0x200000, 0x1FFFFF)
++            assert unpack("HH", reply, 68) == (320, 240)
++
++            attrs = (1 << 1) | (1 << 11)
++            send(
++                request(
++                    1, 1,
++                    pack("IIhhHHHHIIII", WINDOW, ROOT, 12, 14, 80, 60, 0, 1,
++                         0x101, attrs, 1, 1 << 15),
++                ) + request(8, 0, pack("I", WINDOW))
++            )
++            event, _ = response(12)
++            assert unpack("IhhHH", event, 4) == (WINDOW, 0, 0, 80, 60)
++            send(request(14, 0, pack("I", WINDOW)))
++            geometry, _ = response()
++            assert unpack("IhhHH", geometry, 8) == (ROOT, 12, 14, 80, 60)
++            send(request(15, 0, pack("I", ROOT)))
++            _, children = response()
++            assert children == pack("I", WINDOW)
++
++            # A request larger than the emulator's 4096-byte Console queue.
++            image = bytes(range(40)) * 240
++            send(
++                request(53, 1, pack("IIHH", PIXMAP, WINDOW, 320, 240))
++                + request(55, 0, pack("IIII", GC, PIXMAP, 1 << 16, 0))
++                + request(72, 2, pack("IIHHhhBBxx", PIXMAP, GC, 320, 240, 0, 0, 0, 1)
++                          + image)
++            )
++            send(request(73, 2, pack("IhhHHI", PIXMAP, 0, 0, 320, 240, 1)))
++            depth, pixels = response()
++            assert depth[1] == 1 and pixels == image
++
++            # Clip writes to the left four pixels, then XOR just those bits.
++            send(
++                request(59, 0, pack("IhhhhHH", GC, 0, 0, 0, 0, 4, 2))
++                + request(56, 0, pack("III", GC, 1 << 2, 1))
++                + request(70, 0, pack("IIhhHH", PIXMAP, GC, 0, 0, 8, 2))
++                + request(73, 2, pack("IhhHHI", PIXMAP, 0, 0, 8, 2, 1))
++            )
++            _, clipped = response()
++            assert clipped == b"\x0f\0\0\0" * 2
++            send(
++                request(56, 0, pack("III", GC, 1, 6))
++                + request(70, 0, pack("IIhhHH", PIXMAP, GC, 0, 0, 8, 2))
++                + request(73, 2, pack("IhhHHI", PIXMAP, 0, 0, 8, 2, 1))
++            )
++            _, toggled = response()
++            assert toggled == bytes(8)
++
++            send(request(16, 0, pack("Hxx", 4) + b"TEST"))
++            atom_reply, _ = response()
++            atom = unpack("I", atom_reply, 8)[0]
++            send(
++                request(17, 0, pack("I", atom))
++                + request(18, 0, pack("IIIBxxxI", WINDOW, atom, 31, 8, 3) + b"abc\0")
++                + request(20, 0, pack("IIIII", WINDOW, atom, 31, 0, 8))
++            )
++            assert response()[1] == b"TEST"
++            assert response()[1] == b"abc\0"
++
++            send(
++                request(45, 0, pack("IHxx", FONT, 5) + b"fixed\0\0\0")
++                + request(47, 0, pack("I", FONT))
++                + request(101, 0, pack("BBxx", ord("a") + 8, 1))
++                + request(255, 0)
++                + request(43, 0)
++            )
++            font, metrics = response()
++            assert len(metrics) == 28 and unpack("H", font, 12) == (8,)
++            _, key = response()
++            assert key == pack("II", ord("a"), ord("A"))
++            error, _ = response(0)
++            assert error[1] == 1 and error[10] == 255
++            assert unpack("I", response()[0], 8) == (ROOT,)
++
++            proc.stdin.close()
++            assert proc.wait(timeout=5) == 0
++        finally:
++            if proc.poll() is None:
++                proc.kill()
++
++
++if __name__ == "__main__":
++    executable = sys.argv[1] if len(sys.argv) > 1 else "./uxn-fenster"
++    exercise(executable, "<", b"l")
++    exercise(executable, ">", b"B")
++    print("X11 little-endian and big-endian sessions, window events, bitmap I/O, GC clipping, atoms and fonts: PASS")
+diff --git a/smoke-test.py b/smoke-test.py
+index 121c282..ff18c7d 100644
+--- a/smoke-test.py
++++ b/smoke-test.py
+@@ -9,6 +9,9 @@ def run(args, **kw):
+     return subprocess.run([exe, *args], capture_output=True, timeout=5, **kw)
+ assert run(["arith.rom"], env=env).stdout == b"ABCDE\n"
+ assert run(["echo.rom"], input=b"hello", env=env).stdout == b"hello\n"
++# Exercise stdin backpressure with more data than fits in the Console ring.
++large_input = b"abcdefghijklmnopqrstuvwxyz" * 2048
++assert run(["echo.rom"], input=large_input, env=env).stdout == large_input + b"\n"
+ assert run(["missing.rom"], env=env).returncode == 1
+ assert run(["screen.rom"], env=env).returncode == 1
+ print("Headless arithmetic, stdin, missing ROM and missing display: PASS")
+diff --git a/uxn_fenster.c b/uxn_fenster.c
+index 8bf62c6..bb5ea20 100644
+--- a/uxn_fenster.c
++++ b/uxn_fenster.c
+@@ -422,18 +422,28 @@ static uxn_mutex_t stdin_mutex;
+ static uxn_thread_t stdin_thread;
+ static int stdin_ring[STDIN_RING_SIZE];
+ static unsigned int stdin_head = 0, stdin_tail = 0;
+-static volatile int stdin_running = 0;
+-static volatile int stdin_eof = 0;
+-static void
++static int stdin_running = 0;
++static int stdin_eof = 0;
++static int
+ stdin_push(int c)
+ {
+-uxn_mutex_lock(&stdin_mutex);
+-unsigned int next = (stdin_head + 1) % STDIN_RING_SIZE;
+-if(next != stdin_tail) {
+-stdin_ring[stdin_head] = c;
+-stdin_head = next;
+-}
+-uxn_mutex_unlock(&stdin_mutex);
++	for(;;) {
++		uxn_mutex_lock(&stdin_mutex);
++		if(!stdin_running) {
++			uxn_mutex_unlock(&stdin_mutex);
++			return 0;
++		}
++		unsigned int next = (stdin_head + 1) % STDIN_RING_SIZE;
++		if(next != stdin_tail) {
++			stdin_ring[stdin_head] = c;
++			stdin_head = next;
++			uxn_mutex_unlock(&stdin_mutex);
++			return 1;
++		}
++		uxn_mutex_unlock(&stdin_mutex);
++		/* Stop reading until the emulated Console consumes a byte. */
++		fenster_sleep(1);
++	}
+ }
+ static int
+ stdin_pop(int *out)
+@@ -453,13 +463,10 @@ static void *
+ stdin_thread_proc(void *arg)
+ {
+ (void)arg;
+-while(stdin_running) {
+-int c = fgetc(stdin);
+-stdin_push(c);
+-if(c == EOF) {
+-stdin_eof = 1;
+-break;
+-}
++for(;;) {
++	int c = fgetc(stdin);
++	if(!stdin_push(c) || c == EOF)
++		break;
+ }
+ return NULL;
+ }
+@@ -468,13 +475,10 @@ static DWORD WINAPI
+ stdin_thread_proc(LPVOID arg)
+ {
+ (void)arg;
+-while(stdin_running) {
+-int c = fgetc(stdin);
+-stdin_push(c);
+-if(c == EOF) {
+-stdin_eof = 1;
+-break;
+-}
++for(;;) {
++	int c = fgetc(stdin);
++	if(!stdin_push(c) || c == EOF)
++		break;
+ }
+ return 0;
+ }
+@@ -495,7 +499,9 @@ if(stdin_thread) CloseHandle(stdin_thread);
+ static void
+ stdin_stop(void)
+ {
++uxn_mutex_lock(&stdin_mutex);
+ stdin_running = 0;
++uxn_mutex_unlock(&stdin_mutex);
+ /* Reader may still be blocked in fgetc until process exit. */
+ }
+ static void
+@@ -511,10 +517,12 @@ console_drain_stdin(void)
+ {
+ int c;
+ while(!dev[0x0f] && stdin_pop(&c)) {
+-if(c == EOF)
+-console_input('\n', CONSOLE_END);
+-else
+-console_input(c, CONSOLE_STD);
++if(c == EOF) {
++	stdin_eof = 1;
++	console_input('\n', CONSOLE_END);
++} else {
++	console_input(c, CONSOLE_STD);
++}
+ }
+ }
+ #define CMD_LIVE 0x15
+@@ -1802,9 +1810,13 @@ if(fenster_opened)
+ fenster_close(&f);
+ console_close();
+ }
++#include "minimal_x11.h"
++
+ int
+ main(int argc, char **argv)
+ {
++if(argc == 2 && strcmp(argv[1], "--x11") == 0)
++return x11_run();
+ int i = 1;
+ const char *explicit_cfg = NULL;
+ /* First pass for -c / --config so CLI zoom flags can still override cfg */
+@@ -1837,7 +1849,7 @@ return 1;
+ i++;
+ }
+ if(i >= argc)
+-return !fprintf(stdout, "usage: %s [-v] [-c file.cfg] [-1x|-2x|-3x|-z N] file.rom [args..]\n", argv[0]);
++return !fprintf(stdout, "usage: %s [-v] [-c file.cfg] [-1x|-2x|-3x|-z N] file.rom [args..] | --x11\n", argv[0]);
+ char *rom_path = argv[i++];
+ if(!system_boot(rom_path, i < argc))
+ { fprintf(stderr, "Could not load %s.\n", rom_path); return 1; }
