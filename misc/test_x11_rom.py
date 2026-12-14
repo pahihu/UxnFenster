@@ -171,6 +171,37 @@ def exercise(executable, rom, order, marker):
             assert error[1] == 1 and error[10] == 255
             assert unpack("I", response()[0], 8) == (ROOT,)
 
+            # xterm creates a 1x1 shell and configures it to its character grid.
+            terminal = 0x0105
+            send(
+                request(1, 1, pack("IIhhHHHHII", terminal, ROOT, 0, 0, 1, 1, 0, 1, 2, 2)
+                        + pack("I", 1))
+                + request(12, 0, pack("IHxxII", terminal, 12, 276, 164))
+                + request(14, 0, pack("I", terminal))
+                + request(73, 2, pack("IhhHHI", terminal, 273, 162, 3, 2, 1))
+                + request(91, 0, pack("III", 3, 0, 1))
+            )
+            geometry, _ = response()
+            assert unpack("HH", geometry, 16) == (276, 164)
+            assert response()[1] == b"\x07\0\0\0" * 2
+            colors, pixels = response()
+            assert unpack("H", colors, 8) == (2,)
+            assert pixels == pack("HHHHHHHH", 0, 0, 0, 0, 65535, 65535, 65535, 0)
+
+            def intern(name, only_if_exists=False):
+                return request(16, only_if_exists, pack("Hxx", len(name)) + name
+                               + bytes(-len(name) % 4))
+
+            # TEST already occupies one slot. Fill the remaining 39 slots.
+            for number in range(39):
+                send(intern(f"CLIENT_ATOM_{number:02}".encode()))
+                assert unpack("I", response()[0], 8) == (atom + number + 1,)
+            send(intern(b"CLIENT_ATOM_39") + intern(b"CLIENT_ATOM_38", True)
+                 + request(17, 0, pack("I", atom + 39)))
+            assert response(0)[0][1] == 11
+            assert unpack("I", response()[0], 8) == (atom + 39,)
+            assert response()[1] == b"CLIENT_ATOM_38\0\0"
+
             proc.stdin.close()
             assert proc.wait(timeout=5) == 0
         finally:

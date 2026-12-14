@@ -14,6 +14,13 @@ From another shell, connect a client to X display :1:
     DISPLAY=127.0.0.1:1 xdpyinfo
     DISPLAY=127.0.0.1:1 xmessage -geometry 180x100+30+40 -xrm '*international:false' -xrm '*font:fixed' 'Hello from X11'
 
+A small xterm using the core bitmap font can also connect:
+
+    LC_ALL=C xterm -display 127.0.0.1:1 -geometry 34x20+30+40 -fn fixed -xrm '*omitTranslation:popup-menu'
+
+XTerm geometry uses columns and rows. Its popup-menu mouse grabs require
+protocol support this ROM omits. Click the terminal to focus it.
+
 Leave the listener's DISPLAY pointing at the host display. Each accepted
 connection gets a separate Uxn instance and Fenster window. The listener
 uses plain X11 without authentication, so keep it bound to loopback. The
@@ -28,7 +35,8 @@ window to focus it. The ROM emits a press and release for each character
 from the Varvara Controller. The host pointer is used for cursor display.
 
 The fixed RAM budget allows five client windows (three compact and two
-full-size), two 128x64 pixmaps, and requests up to 4096 bytes. Compact
+full-size), two 128x64 pixmaps, one 64x64 pixmap, forty client-created
+atoms, and requests up to 4096 bytes. Compact
 windows are at most 192x112. Clients have separate desktops and the server
 implements no X extensions or window manager.
 
