@@ -1,0 +1,759 @@
+( Gambit Chess for UxnFenster / Varvara )
+( Native Uxntal. The ROM contains the board, rules, search and artwork. )
+( Assemble: ./uxn-fenster uxntal/drifblim.rom gambit-native.tal.txt gambit-native.rom )
+( Run: ./uxn-fenster -2x gambit-native.rom )
+
+|08 @System/r $2 &g $2 &b $2 &debug $1 &halt $1
+|20 @Screen/vector $2 &width $2 &height $2 &auto $1
+|28 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller/vector $2 &buttons $1 &key $1
+|90 @Mouse/vector $2 &x $2 &y $2 &state $1
+
+|00
+( 0x88 board. Piece types 1..6; bit 3 selects black. )
+@side $1
+@rights $1
+@ep $1
+@king $2
+@mode $1 ( 00 human white, 08 human black, 10 two players )
+@level $1
+@cursor $1
+@selected $1
+@promotion $1
+@promote-to $1
+@status $1 ( 0 play, 1 check, 2 mate, 3 stalemate )
+@dirty $1
+@held $1
+@mouse-held $1
+@history-next $1
+@history-count $2
+@legal-end $2
+@root-next $2
+@root-best $2
+@root-score $2
+@thinking $1
+@ply $1
+( Independent scratch for apply, generate, and attack detection. )
+@mv/from $1 &to $1 &kind $1 &piece $1 &capture $1 &victim $1 &undo $2
+@gen/from $1 &piece $1 &to $1 &dir $1 &dirs $2 &stop $2 &out $2
+@atk/square $1 &color $1 &to $1 &dir $1 &first $1 &dirs $2
+@draw/col $1 &row $1 &square $1 &x $2 &y $2 &ink $1 &last $2
+
+%GET { #00 SWP ;board ADD2 LDA }
+%PUT { #00 SWP ;board ADD2 STA }
+%VALID { #88 AND #00 EQU }
+%TYPE { #07 AND }
+%COLOR { #08 AND }
+
+|0100
+@boot
+	#00 .mode STZ
+	#02 .level STZ
+	#0150 .Screen/width DEO2
+	#00e0 .Screen/height DEO2
+	#14f6 .System/r DEO2 #25ed .System/g DEO2 #47db .System/b DEO2
+	;on-frame .Screen/vector DEO2
+	;on-key .Controller/vector DEO2
+	;on-mouse .Mouse/vector DEO2
+	new-game BRK
+
+@new-game ( -- )
+	#00
+	&copy DUP #00 SWP ;initial ADD2 LDA OVR PUT INC DUP #80 LTH ?&copy
+	POP #00 .side STZ
+	#0f .rights STZ #ff .ep STZ #0474 .king STZ2
+	#00 .history-next STZ #0000 .history-count STZ2
+	#00 .promotion STZ
+	#ff .selected STZ
+	#14 .mode LDZ #08 EQU ?{ !&cursor } POP #64
+	&cursor .cursor STZ
+	!begin-turn
+
+( Move record bytes: source, target, original piece, capture square,
+  captured piece, old en passant square, and old castling rights. )
+@apply ( from to type undo* -- )
+	.mv/undo STZ2 .mv/kind STZ .mv/to STZ .mv/from STZ
+	.mv/from LDZ GET .mv/piece STZ
+	.mv/to LDZ .mv/capture STZ
+	.mv/piece LDZ TYPE #01 EQU .mv/to LDZ .ep LDZ EQU AND ?&ep
+	!&capture
+	&ep
+		.side LDZ forward .mv/to LDZ SWP SUB .mv/capture STZ
+	&capture
+		.mv/capture LDZ GET .mv/victim STZ
+		.mv/from LDZ .mv/to LDZ .mv/undo LDZ2 STA2
+		.mv/piece LDZ .mv/capture LDZ .mv/undo LDZ2 #0002 ADD2 STA2
+		.mv/victim LDZ .ep LDZ .mv/undo LDZ2 #0004 ADD2 STA2
+		.rights LDZ .mv/undo LDZ2 #0006 ADD2 STA
+		#00 .mv/from LDZ PUT #00 .mv/capture LDZ PUT
+		.mv/piece LDZ .mv/kind LDZ DUP ?{ POP !&put }
+		SWP COLOR ORA
+	&put
+		.mv/to LDZ PUT
+		.rights LDZ .mv/from LDZ rights-mask AND .mv/to LDZ rights-mask AND .rights STZ
+		#ff .ep STZ
+		.mv/piece LDZ TYPE #06 EQU ?&king
+		.mv/piece LDZ TYPE #01 EQU ?&pawn
+		!&done
+	&king
+		.mv/to LDZ .side LDZ king-addr STZ
+		.mv/from LDZ .mv/to LDZ castle-rook
+		!&done
+	&pawn
+		.side LDZ forward DUP ADD .mv/from LDZ ADD .mv/to LDZ EQU
+		?{ !&done }
+		.side LDZ forward .mv/from LDZ ADD .ep STZ
+	&done .side LDZ #08 EOR .side STZ JMP2r
+
+@revert ( undo* -- )
+	.mv/undo STZ2
+	.side LDZ #08 EOR .side STZ
+	.mv/undo LDZ2 LDA2 .mv/to STZ .mv/from STZ
+	.mv/undo LDZ2 #0002 ADD2 LDA2 .mv/capture STZ .mv/piece STZ
+	.mv/undo LDZ2 #0004 ADD2 LDA2 .ep STZ .mv/victim STZ
+	.mv/undo LDZ2 #0006 ADD2 LDA .rights STZ
+	#00 .mv/to LDZ PUT
+	.mv/victim LDZ .mv/capture LDZ PUT
+	.mv/piece LDZ .mv/from LDZ PUT
+	.mv/piece LDZ TYPE #06 EQU ?{
+		JMP2r }
+	.mv/from LDZ .side LDZ king-addr STZ
+	.mv/to LDZ .mv/from LDZ castle-rook JMP2r
+
+@rights-mask ( square -- mask )
+	#00 SWP ;right-masks ADD2 LDA JMP2r
+@king-addr ( color -- zp )
+	#03 SFT .king ADD JMP2r
+@forward ( color -- delta )
+	?{ #10 JMP2r } #f0 JMP2r
+
+@castle-rook ( from to -- )
+	OVR #07 AND #04 EQU ?&apply
+	DUP #07 AND #04 EQU ?&revert
+	POP2 JMP2r
+	&apply
+		SUB DUP #02 EQU ?&left
+		#fe EQU ?&right JMP2r
+	&left POP .mv/to LDZ #02 SUB .mv/to LDZ INC !&shift
+	&right .mv/to LDZ INC .mv/to LDZ #01 SUB !&shift
+	&revert
+		SWP SUB DUP #02 EQU ?&unleft
+		#fe EQU ?&unright JMP2r
+	&unleft POP .mv/from LDZ #01 SUB .mv/from LDZ #04 SUB !&shift
+	&unright .mv/from LDZ INC .mv/from LDZ #03 ADD
+	&shift ( rook-from rook-to -- )
+		OVR GET SWP PUT #00 SWP PUT JMP2r
+
+( Attack queries are independent of the side to move. )
+@in-check ( color -- flag )
+	DUP king-addr LDZ SWP #08 EOR !attacked
+
+@attacked ( square attacker -- flag )
+	.atk/color STZ .atk/square STZ
+	.atk/color LDZ forward .atk/square LDZ SWP SUB
+	DUP #01 SUB #01 attack-piece ?&yes-drop
+	INC #01 attack-piece ?&yes
+	;knights .atk/dirs STZ2
+	&knight
+		.atk/dirs LDZ2 LDA .atk/square LDZ ADD #02 attack-piece ?&yes
+		.atk/dirs LDZ2 INC2 DUP2 .atk/dirs STZ2 ;knights-end NEQ2 ?&knight
+	;rays .atk/dirs STZ2
+	&ray
+		.atk/dirs LDZ2 LDA .atk/dir STZ
+		.atk/square LDZ .atk/to STZ
+		#01 .atk/first STZ
+		&step
+			.atk/to LDZ .atk/dir LDZ ADD DUP .atk/to STZ
+			VALID ?{ !&next }
+			.atk/to LDZ GET DUP ?&piece
+			POP #00 .atk/first STZ !&step
+		&piece
+			DUP COLOR .atk/color LDZ EQU ?{ POP !&next }
+			TYPE
+			DUP #05 EQU ?&yes-drop
+			DUP #06 EQU .atk/first LDZ AND ?&yes-drop
+			.atk/dirs LDZ2 ;diagonals LTH2 ?&orthogonal
+			#03 EQU ?&yes !&next
+		&orthogonal
+			#04 EQU ?&yes
+		&next
+			.atk/dirs LDZ2 INC2 DUP2 .atk/dirs STZ2 ;rays-end NEQ2 ?&ray
+	#00 JMP2r
+	&yes-drop POP
+	&yes #01 JMP2r
+
+@attack-piece ( square type -- flag )
+	STH DUP VALID ?{ POP POPr #00 JMP2r }
+	GET STHr .atk/color LDZ ORA EQU JMP2r
+
+( Legal move lists consist of from/to pairs. Promotion is chosen at commit. )
+@generate ( list* -- end* )
+	.gen/out STZ2 #00
+	&square
+		DUP .gen/from STZ
+		DUP VALID ?{ !&next }
+		DUP GET DUP ?{ POP !&next }
+		DUP COLOR .side LDZ EQU ?{ POP !&next }
+		DUP .gen/piece STZ TYPE
+		#00 SWP #10 SFT2 ;generators ADD2 LDA2 JSR2
+	&next
+		INC DUP #78 LTH ?&square
+	POP .gen/out LDZ2 JMP2r
+
+@generators =no-piece =gen-pawn =gen-knight =gen-bishop =gen-rook =gen-queen =gen-king
+@no-piece JMP2r
+
+@gen-pawn ( -- )
+	.side LDZ forward .gen/dir STZ
+	.gen/from LDZ .gen/dir LDZ ADD .gen/to STZ
+	.gen/to LDZ VALID ?{ JMP2r }
+	.gen/to LDZ GET ?&captures
+	.gen/to LDZ offer
+	.gen/from LDZ #0f AND .gen/from LDZ SWP SUB
+	.side LDZ ?{ #10 !&start } #60
+	&start EQU ?{
+		!&captures }
+	.gen/to LDZ .gen/dir LDZ ADD DUP GET ?{ offer !&captures } POP
+	&captures
+	.gen/to LDZ #01 SUB pawn-capture
+	.gen/to LDZ INC !pawn-capture
+
+@pawn-capture ( to -- )
+	DUP VALID ?{ POP JMP2r }
+	DUP .ep LDZ EQU ?offer
+	DUP GET ?offer
+	POP JMP2r
+
+@gen-knight ;knights ;knights-end !gen-leaper
+@gen-king
+	;rays ;rays-end gen-leaper
+	.side LDZ king-addr LDZ .side LDZ #08 EOR attacked ?no-piece
+	.side LDZ ?{ #04 !&home } #74
+	&home .gen/from LDZ EQU ?{ JMP2r }
+	.rights LDZ .side LDZ #02 SFT SFT #01 AND ?{
+		!&queen }
+	.gen/from LDZ INC DUP GET ?&queen-drop
+	.side LDZ #08 EOR attacked ?&queen
+	.gen/from LDZ #02 ADD DUP GET ?&queen-drop
+	offer !&queen
+	&queen-drop POP
+	&queen
+	.rights LDZ .side LDZ #02 SFT SFT #02 AND ?{ JMP2r }
+	.gen/from LDZ #03 SUB GET ?no-piece
+	.gen/from LDZ #01 SUB DUP GET ?&done-drop
+	.side LDZ #08 EOR attacked ?no-piece
+	.gen/from LDZ #02 SUB DUP GET ?&done-drop
+	!offer
+	&done-drop POP JMP2r
+
+@gen-leaper ( first* end* -- )
+	.gen/stop STZ2
+	&loop
+		LDAk .gen/from LDZ ADD offer
+		INC2 DUP2 .gen/stop LDZ2 NEQ2 ?&loop
+	POP2 JMP2r
+
+@gen-rook ;rays ;diagonals !gen-slider
+@gen-bishop ;diagonals ;rays-end !gen-slider
+@gen-queen ;rays ;rays-end
+@gen-slider ( first* end* -- )
+	.gen/stop STZ2 .gen/dirs STZ2
+	&ray
+		.gen/dirs LDZ2 LDA .gen/dir STZ
+		.gen/from LDZ
+		&step
+			.gen/dir LDZ ADD DUP VALID ?{ POP !&next }
+			DUP offer
+			DUP GET #00 EQU ?&step
+		POP
+		&next
+			.gen/dirs LDZ2 INC2 DUP2 .gen/dirs STZ2 .gen/stop LDZ2 NEQ2 ?&ray
+	JMP2r
+
+@offer ( target -- )
+	DUP VALID ?{ POP JMP2r }
+	DUP GET DUP ?{
+		POP !&test }
+	DUP TYPE #06 EQU SWP COLOR .side LDZ EQU ORA ?{
+		!&test }
+	POP JMP2r
+	&test
+		.gen/from LDZ OVR .gen/piece LDZ OVR promote-kind ;trial apply
+		.side LDZ #08 EOR in-check
+		;trial revert
+		?{ .gen/from LDZ SWP .gen/out LDZ2 STA2
+			.gen/out LDZ2 #0002 ADD2 .gen/out STZ2 JMP2r }
+	POP JMP2r
+
+@promote-kind ( piece target -- type )
+	#70 AND DUP #00 EQU SWP #70 EQU ORA
+	SWP TYPE #01 EQU AND ?{ #00 JMP2r } #05 JMP2r
+
+@knights [ 12 21 1f 0e ee df e1 f2 ] @knights-end
+@rays [ 01 ff 10 f0 ] @diagonals [ 0f f1 11 ef ] @rays-end
+
+( Search. Scores use 4000 as zero and each node bounds a negamax window. )
+( Root moves are searched across frames so the window can still take input. )
+%NEGATE { #8000 SWP2 SUB2 }
+%FRAME { .ply LDZ #00 SWP #40 SFT2 ;frames ADD2 }
+%NODE-LIST { .ply LDZ #00 SWP #90 SFT2 ;node-lists ADD2 }
+%LOAD { #00 SWP FRAME ADD2 LDA2 }
+%SAVE { #00 SWP FRAME ADD2 STA2 }
+( Frame 0..1: alpha, 2..3: beta, 4..5: iterator, 6..7: end, 8..f: undo. )
+
+@search ( alpha* beta* -- score* )
+	.ply LDZ .level LDZ EQU ?{ !&branch }
+	POP2 POP2 !evaluate
+	&branch
+		#02 SAVE #00 SAVE
+		NODE-LIST DUP2 #04 SAVE generate DUP2 #06 SAVE
+		#04 LOAD EQU2 ?&terminal
+	&next
+		#04 LOAD LDA2 DUP2 move-promotion #0008 FRAME ADD2 apply
+		#02 LOAD NEGATE #00 LOAD NEGATE
+		.ply LDZ INC .ply STZ search NEGATE
+		.ply LDZ #01 SUB .ply STZ
+		#0008 FRAME ADD2 revert
+		DUP2 #00 LOAD GTH2 ?{ POP2 !&continue }
+		DUP2 #02 LOAD LTH2 ?{ JMP2r }
+		#00 SAVE
+	&continue
+		#04 LOAD #0002 ADD2 DUP2 #04 SAVE #06 LOAD NEQ2 ?&next
+	#00 LOAD JMP2r
+	&terminal
+		.side LDZ in-check ?{ #4000 JMP2r }
+		#0100 .ply LDZ #00 SWP ADD2 JMP2r
+
+@move-promotion ( from to -- type )
+	SWP GET SWP !promote-kind
+
+@evaluate ( -- score* )
+	#4000 #00
+	&square
+		DUP VALID ?{ !&next }
+		DUP GET DUP ?{ POP !&next }
+		( Preserve index on return stack while scoring this piece. )
+		SWP STH
+		DUP COLOR STH
+		TYPE #00 SWP #10 SFT2 ;piece-value ADD2 LDA2
+		( A file/rank centrality bonus gives quiet moves a preference. )
+		STH2kr POP
+		#00 SWP ;centrality ADD2 LDA #00 SWP ADD2
+		STHr #00 EQU ?&add
+		SUB2 !&index
+	&add ADD2
+	&index STHr
+	&next INC DUP #78 LTH ?&square
+	POP .side LDZ ?{ JMP2r } NEGATE JMP2r
+
+@piece-value [ 0000 0064 0140 014a 01f4 0384 0000 ]
+
+@begin-turn ( -- )
+	;legal generate .legal-end STZ2
+	.side LDZ in-check .status STZ
+	.legal-end LDZ2 ;legal EQU2 ?&over
+	.mode LDZ .side LDZ EQU ?&ready
+	.mode LDZ #10 EQU ?&ready
+	;legal .root-next STZ2
+	#0000 .root-score STZ2
+	#01 .thinking STZ !redraw
+	&over .status LDZ ?{ #03 !&store } #02
+	&store .status STZ
+	&ready #00 .thinking STZ !redraw
+
+@computer ( -- )
+	( A root move sees the current best score as its cutoff. )
+	.root-next LDZ2 LDA2 DUP2 move-promotion ;root-undo apply
+	#01 .ply STZ
+	#0000 .root-score LDZ2 NEGATE search NEGATE
+	;root-undo revert
+	DUP2 .root-score LDZ2 GTH2 ?{
+		POP2 !&next }
+	.root-score STZ2 .root-next LDZ2 LDA2 .root-best STZ2
+	&next
+	.root-next LDZ2 #0002 ADD2 DUP2 .root-next STZ2
+	.legal-end LDZ2 EQU2 ?finish-search
+	JMP2r
+
+@finish-search ( -- )
+	.root-score LDZ2 #0000 EQU2 ?no-piece
+	.root-best LDZ2 DUP2 move-promotion !commit
+
+@history-slot ( index -- addr* )
+	#00 SWP #30 SFT2 ;history ADD2 JMP2r
+
+@commit ( from to type -- )
+	.history-next LDZ history-slot apply
+	.history-next LDZ INC .history-next STZ
+	.history-count LDZ2 DUP2 #0100 LTH2 ?{ POP2 !&clear }
+	INC2 .history-count STZ2
+	&clear #ff .selected STZ #00 .promotion STZ !begin-turn
+
+@takeback ( -- )
+	#00 .promotion STZ #ff .selected STZ
+	.history-count LDZ2 #0000 EQU2 ?redraw
+	undo-last
+	.mode LDZ #10 EQU ?&done
+	.mode LDZ .side LDZ EQU ?&done
+	.history-count LDZ2 #0000 EQU2 ?&done
+	undo-last
+	&done !begin-turn
+
+@undo-last ( -- )
+	.history-next LDZ #01 SUB DUP .history-next STZ history-slot revert
+	.history-count LDZ2 #0001 SUB2 .history-count STZ2 JMP2r
+
+@redraw #01 .dirty STZ JMP2r
+
+@on-frame ( -- )
+	.dirty LDZ ?{ !&think }
+	#00 .dirty STZ render BRK
+	&think .thinking LDZ ?{ BRK }
+	computer BRK
+
+( Keyboard and mouse share the same selection logic. )
+@on-key ( -- )
+	.Controller/buttons DEI #f0 AND DUP .held LDZ EOR OVR AND STH .held STZ
+	.Controller/key DEI DUP ?&ascii
+	POP STHr
+	DUP #10 AND ?&up DUP #20 AND ?&down DUP #40 AND ?&left #80 AND ?&right BRK
+	&up POP #10 !vertical
+	&down POP #f0 !vertical
+	&left POP #ff !horizontal
+	&right #01 !horizontal
+	&ascii POPr
+	DUP #1b EQU ?&cancel
+	#df AND
+	.promotion LDZ ?&promoting
+	DUP #4e EQU ?&new
+	DUP #54 EQU ?&undo
+	DUP #4c EQU ?&level
+	DUP #57 EQU ?&white
+	DUP #42 EQU ?&black
+	DUP #12 EQU ?&two ( original '2' after case normalization )
+	DUP #53 EQU ?&swap
+	DUP #51 EQU ?&quit
+	DUP #00 EQU OVR #0a EQU ORA SWP #0d EQU ORA ?&select
+	BRK
+	&promoting
+		DUP #51 EQU ?&queen
+		DUP #52 EQU ?&rook
+		DUP #42 EQU ?&bishop
+		#4e EQU ?{ BRK } #02 !&promote
+		&queen POP #05 !&promote
+		&rook POP #04 !&promote
+		&bishop POP #03
+		&promote .selected LDZ .promote-to LDZ ROT commit BRK
+	&cancel POP #00 .promotion STZ #ff .selected STZ redraw BRK
+	&new POP new-game BRK
+	&undo POP takeback BRK
+	&level POP .level LDZ #04 EQU ?{ .level LDZ INC !&save-level } #01
+		&save-level .level STZ .thinking LDZ ?{ redraw BRK } begin-turn BRK
+	&white POP #00 .mode STZ new-game BRK
+	&black POP #08 .mode STZ new-game BRK
+	&two POP #10 .mode STZ new-game BRK
+	&swap
+		POP .side LDZ #08 EOR .mode STZ #ff .selected STZ begin-turn BRK
+	&quit POP #800f DEO BRK
+	&select .thinking LDZ ?{ choose BRK } finish-search BRK
+
+@vertical ( step -- )
+	.mode LDZ #08 EQU ?{ !horizontal }
+	#00 SWP SUB
+@horizontal ( step -- )
+	( A delta of +/-1 is horizontal; +/-16 is vertical. )
+	DUP #0f AND #00 NEQ .mode LDZ #08 EQU AND ?&flip
+	!&move
+	&flip #00 SWP SUB
+	&move .cursor LDZ ADD DUP VALID ?{ POP BRK }
+	.cursor STZ redraw BRK
+
+@on-mouse ( -- )
+	.Mouse/state DEI #01 AND DUP .mouse-held LDZ NEQ
+	SWP DUP .mouse-held STZ AND ?{ BRK }
+	.thinking LDZ .promotion LDZ ORA ?{ !&position } BRK
+	&position
+	.Mouse/x DEI2 #0010 SUB2 DUP2 #00c0 LTH2 ?{ POP2 BRK } #0018 DIV2 NIP
+	.Mouse/y DEI2 #0010 SUB2 DUP2 #00c0 LTH2 ?{ POP2 POP BRK } #0018 DIV2 NIP
+	display-square .cursor STZ choose BRK
+
+@choose ( -- )
+	.status LDZ #02 LTH ?{ JMP2r }
+	.cursor LDZ GET DUP ?{ POP !&target } COLOR .side LDZ NEQ ?&target
+	.cursor LDZ .selected LDZ EQU ?{ .cursor LDZ !&store } #ff
+	&store .selected STZ !redraw
+	&target
+	.selected LDZ #ff NEQ ?{ JMP2r }
+	;legal
+	&loop
+		DUP2 .legal-end LDZ2 EQU2 ?&miss
+		LDA2k .selected LDZ .cursor LDZ NEQ2 ?&next
+		POP2
+		.selected LDZ .cursor LDZ move-promotion DUP ?&promotion
+		.selected LDZ .cursor LDZ ROT !commit
+	&next #0002 ADD2 !&loop
+	&miss POP2 JMP2r
+	&promotion
+		POP .cursor LDZ .promote-to STZ
+		#01 .promotion STZ !redraw
+
+@display-square ( col row -- square )
+	.mode LDZ #08 EQU ?&flipped
+	#07 SWP SUB #40 SFT ORA JMP2r
+	&flipped #40 SFT SWP #07 SWP SUB ORA JMP2r
+
+( Graphics. A square is three by three Varvara tiles. )
+@render ( -- )
+	#00 .Screen/auto DEO #0000 .Screen/x DEO2 #0000 .Screen/y DEO2
+	#80 .Screen/pixel DEO
+	#ffff .draw/last STZ2
+	.history-count LDZ2 #0000 NEQ2 ?{
+		!&board }
+	.history-next LDZ #01 SUB history-slot LDA2 .draw/last STZ2
+	&board
+	#00 .draw/row STZ
+	&rank
+		#00 .draw/col STZ
+		&file
+			draw-square
+			.draw/col LDZ INC DUP .draw/col STZ #08 LTH ?&file
+		.draw/row LDZ INC DUP .draw/row STZ #08 LTH ?&rank
+	rank-file-labels
+	;title #00e0 #0010 text
+	;mode-text #00e0 #0025 text
+	.mode LDZ #10 EQU ?&local
+	.mode LDZ #00 EQU ?&white
+	;black-text !&mode
+	&white ;white-text !&mode
+	&local ;local-text
+	&mode #00e0 #0030 text
+	.level LDZ #30 ADD ;level-text/value STA
+	;level-text #00e0 #0040 text
+	.side LDZ ?{ ;white-turn !&turn } ;black-turn
+	&turn #00e0 #0054 text
+	.promotion LDZ ?&promote
+	.thinking LDZ ?&think
+	.status LDZ #00 SWP #10 SFT2 ;status-text ADD2 LDA2 !&status
+	&think ;thinking-text !&status
+	&promote ;promote-text
+	&status #00e0 #0060 text
+	.draw/last LDZ2 #ffff EQU2 ?&controls
+	.draw/last LDZ2 ;last-text/to square-text
+	;last-text/from square-text
+	;last-text #00e0 #0072 text
+	&controls
+	;control-one #00e0 #0090 text
+	;control-two #00e0 #009c text
+	;control-three #00e0 #00a8 text
+	;control-four #00e0 #00b4 text
+	;control-five #00e0 #00c0 text
+	;control-six #00e0 #00cc text
+	JMP2r
+
+@draw-square ( -- )
+	.draw/col LDZ .draw/row LDZ display-square .draw/square STZ
+	#00 .draw/col LDZ #0018 MUL2 #0010 ADD2 .draw/x STZ2
+	#00 .draw/row LDZ #0018 MUL2 #0010 ADD2 .draw/y STZ2
+	.draw/col LDZ .draw/row LDZ EOR #01 AND ?{
+		;solid #01 tile-grid }
+	.draw/square LDZ .draw/last LDZ EQU .draw/square LDZ .draw/last INC LDZ EQU ORA
+	?{ !&selection }
+	;last-marker #0f tile-grid
+	&selection
+	.draw/square LDZ .selected LDZ EQU ?{
+		!&cursor }
+	;selection-marker #0f tile-grid
+	&cursor
+	.draw/square LDZ .cursor LDZ EQU ?{
+		!&piece }
+	;cursor-marker #0a tile-grid
+	&piece
+	.draw/square LDZ GET DUP ?{ POP JMP2r }
+	DUP TYPE #01 SUB #00 SWP #0048 MUL2 ;icons ADD2
+	ROT COLOR ?{ #0a !tile-grid }
+	#0f !tile-grid
+
+@tile-grid ( address* sprite -- )
+	.draw/ink STZ .Screen/addr DEO2
+	#05 .Screen/auto DEO ( advance x and the tile address on each write )
+	.draw/x LDZ2 .Screen/x DEO2 .draw/y LDZ2 .Screen/y DEO2
+	three-tiles
+	.draw/x LDZ2 .Screen/x DEO2 .draw/y LDZ2 #0008 ADD2 .Screen/y DEO2
+	three-tiles
+	.draw/x LDZ2 .Screen/x DEO2 .draw/y LDZ2 #0010 ADD2 .Screen/y DEO2
+@three-tiles ( -- )
+	.draw/ink LDZ .Screen/sprite DEOk DEOk DEO JMP2r
+
+@rank-file-labels ( -- )
+	#00
+	&label
+		DUP #00 SWP #0018 MUL2 #0018 ADD2 .Screen/x DEO2
+		#00d4 .Screen/y DEO2
+		DUP #00 display-square #07 AND #41 ADD label
+		DUP #00 SWP #0018 MUL2 #0018 ADD2 .Screen/y DEO2
+		#0004 .Screen/x DEO2
+		DUP #00 SWP display-square #04 SFT #31 ADD label
+		INC DUP #08 LTH ?&label
+	POP JMP2r
+
+@square-text ( square addr* -- )
+	STH2 DUP #07 AND #41 ADD STH2kr STA
+	#04 SFT #31 ADD STH2r INC2 STA JMP2r
+
+@text ( string* x* y* -- )
+	.Screen/y DEO2 .Screen/x DEO2 #01 .Screen/auto DEO
+	&char
+		LDAk DUP ?{ POP POP2 JMP2r }
+		glyph INC2 !&char
+
+@label ( char -- )
+	#00 .Screen/auto DEO
+@glyph ( char -- )
+	#20 SUB #00 SWP #30 SFT2 ;font ADD2 .Screen/addr DEO2
+	#0a .Screen/sprite DEO JMP2r
+
+@title "GAMBIT 20 "CHESS 00
+@mode-text "MODE 00
+@white-text "WHITE 00
+@black-text "BLACK 00
+@local-text "TWO 20 "PLAYERS 00
+@level-text "LEVEL 20 &value 32 00
+@white-turn "WHITE 20 "TO 20 "MOVE 00
+@black-turn "BLACK 20 "TO 20 "MOVE 00
+@status-text =empty-text =check-text =mate-text =draw-text
+@empty-text 00
+@check-text "CHECK 00
+@mate-text "CHECKMATE 00
+@draw-text "STALEMATE 00
+@thinking-text "THINKING 00
+@promote-text "PROMOTE 20 "Q/R/B/N 00
+@last-text "LAST 20 &from 4141 2d &to 4141 00
+@control-one "ARROWS 20 "/ 20 "MOUSE 00
+@control-two "SPACE 20 "/ 20 "CLICK 00
+@control-three "T 20 "UNDO 20 "L 20 "LEVEL 00
+@control-four "W/B 20 "ONE 20 "PLAYER 00
+@control-five "2 20 "TWO 20 "S 20 "SWAP 00
+@control-six "N 20 "NEW 20 "Q 20 "QUIT 00
+
+( Assets and engine tables follow. )
+@initial
+  04 02 03 05 06 03 02 04 00 00 00 00 00 00 00 00
+  01 01 01 01 01 01 01 01 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  09 09 09 09 09 09 09 09 00 00 00 00 00 00 00 00
+  0c 0a 0b 0d 0e 0b 0a 0c 00 00 00 00 00 00 00 00
+@right-masks
+  0d 0f 0f 0f 0c 0f 0f 0e 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f 0f
+  07 0f 0f 0f 03 0f 0f 0b 0f 0f 0f 0f 0f 0f 0f 0f
+@centrality
+  01 02 03 04 04 03 02 01 01 02 03 04 04 03 02 01
+  02 03 04 05 05 04 03 02 02 03 04 05 05 04 03 02
+  03 04 05 06 06 05 04 03 03 04 05 06 06 05 04 03
+  04 05 06 07 07 06 05 04 04 05 06 07 07 06 05 04
+  04 05 06 07 07 06 05 04 04 05 06 07 07 06 05 04
+  03 04 05 06 06 05 04 03 03 04 05 06 06 05 04 03
+  02 03 04 05 05 04 03 02 02 03 04 05 05 04 03 02
+  01 02 03 04 04 03 02 01 01 02 03 04 04 03 02 01
+@font
+  00 00 00 00 00 00 00 00 00 10 10 10 10 10 10 00
+  18 18 00 00 00 00 00 00 00 18 3c 28 38 30 30 00
+  10 38 34 30 18 14 34 38 00 3a 2c 14 0a 15 17 00
+  00 38 24 1e 24 24 3c 00 08 08 00 00 00 00 00 00
+  08 10 10 10 10 10 10 08 40 40 20 20 20 20 40 40
+  00 00 10 38 30 08 00 00 00 10 10 7c 10 00 00 00
+  00 00 10 20 00 00 00 00 00 00 30 00 00 00 00 00
+  00 00 00 10 00 00 00 00 08 10 10 10 20 20 20 00
+  00 1c 22 22 22 22 1c 00 00 18 28 08 08 08 08 00
+  00 3c 24 04 08 10 3c 00 00 3c 24 18 04 44 38 00
+  00 04 0c 14 24 3e 04 00 00 3c 38 24 04 24 38 00
+  00 1c 38 24 24 24 18 00 00 3c 08 08 10 10 20 00
+  00 3c 24 1c 24 24 18 00 00 18 24 24 1c 24 18 00
+  00 10 00 00 00 10 00 00 10 00 00 00 10 20 00 00
+  00 04 18 20 10 0c 00 00 00 00 3c 00 3c 00 00 00
+  00 00 30 0c 18 20 00 00 00 0e 12 02 04 00 04 00
+  0c 32 5d 65 65 5e 20 1c 00 18 18 28 3c 24 44 00
+  00 3c 24 38 24 24 3c 00 00 1e 21 20 20 22 1e 00
+  00 3c 22 22 22 22 3c 00 00 3c 20 3c 20 20 3c 00
+  00 3c 20 3c 20 20 20 00 00 3c 42 40 4e 42 3e 00
+  00 44 44 7c 44 44 44 00 00 10 10 10 10 10 10 00
+  00 02 02 02 02 12 1e 00 00 22 24 28 38 2c 24 00
+  00 20 20 20 20 20 3c 00 00 66 66 6a 6a 5a 5a 00
+  00 64 64 54 54 4c 4c 00 00 1e 21 21 21 21 1e 00
+  00 38 24 24 38 20 20 00 1e 21 21 21 21 1f 00 00
+  00 78 48 70 48 48 48 00 00 18 24 30 0c 24 38 00
+  00 3e 08 08 08 08 08 00 00 44 44 44 44 44 38 00
+  00 42 24 24 28 18 18 00 00 89 99 55 55 66 22 00
+  00 24 28 18 18 24 44 00 00 88 50 50 20 20 20 00
+  00 3e 04 08 10 10 3e 00 18 10 10 10 10 10 10 18
+  20 20 20 10 10 10 08 00 30 10 10 10 10 10 10 30
+  00 10 30 28 28 00 00 00 00 00 00 78 00 00 00 00
+@solid
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff
+@last-marker
+  00 70 40 40 00 00 00 00 00 00 00 00 00 00 00 00
+  00 0e 02 02 00 00 00 00 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  00 00 00 00 40 40 70 00 00 00 00 00 00 00 00 00
+  00 00 00 00 02 02 0e 00
+@cursor-marker
+  00 7f 40 40 40 40 40 40 00 00 00 00 00 00 00 00
+  00 fe 02 02 02 02 02 02 00 00 00 00 00 00 00 00
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  40 40 40 40 40 40 7f 00 00 00 00 00 00 00 00 00
+  02 02 02 02 02 02 fe 00
+@selection-marker
+  00 7f 40 40 40 40 40 40 00 ff 00 00 00 00 00 00
+  00 fe 02 02 02 02 02 02 40 40 40 40 40 40 40 40
+  00 00 00 00 00 00 00 00 02 02 02 02 02 02 02 02
+  40 40 40 40 40 40 7f 00 00 00 00 00 00 00 ff 00
+  02 02 02 02 02 02 fe 00
+@icons
+  00 00 00 00 00 00 00 00 00 00 00 00 18 3c 7e 7e
+  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  3c 18 3c 3c 3c 7e 7e ff 00 00 00 00 00 00 00 00
+  01 03 07 07 0f 0f 00 00 ff ff ff ff ff ff 00 00
+  80 c0 e0 e0 f0 f0 00 00 00 00 00 00 00 00 01 03
+  00 00 20 38 3e 7f ef ff 00 00 00 00 00 00 00 80
+  02 07 01 00 00 00 00 00 ff ff ff bf 7f 7f ff ff
+  c0 c0 c0 c0 c0 c0 c0 c0 01 01 07 07 0f 0f 00 00
+  ff ff ff ff ff ff 00 00 e0 e0 e0 e0 f0 f0 00 00
+  00 00 00 00 00 00 00 00 00 00 00 10 38 7a f7 ef
+  00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00
+  df ff ff 7e 3c 3c 7e 7e 80 00 00 00 00 00 00 00
+  00 01 07 07 0f 0f 00 00 ff ff ff ff ff ff 00 00
+  00 80 e0 e0 f0 f0 00 00 00 00 00 00 07 07 07 07
+  00 00 00 00 3c 3c 3c ff 00 00 00 00 e0 e0 e0 e0
+  07 07 03 01 00 00 00 00 ff ff ff ff ff ff ff ff
+  e0 e0 c0 80 00 00 00 00 01 03 07 07 0f 0f 00 00
+  ff ff ff ff ff ff 00 00 80 c0 e0 e0 f0 f0 00 00
+  00 00 00 00 00 08 1c 08 00 00 00 10 38 10 10 18
+  00 00 00 00 00 10 38 10 04 06 03 03 01 01 00 00
+  38 3c fd ff ff ff ff ff 20 60 c0 c0 80 80 00 00
+  01 03 07 07 0f 0f 00 00 ff ff ff ff ff ff 00 00
+  80 c0 e0 e0 f0 f0 00 00 00 00 00 00 00 00 00 01
+  00 00 18 18 fe fe 18 18 00 00 00 00 00 00 00 80
+  03 07 03 03 01 01 00 01 db ff ff ff ff ff ff ff
+  c0 e0 c0 c0 80 80 00 80 01 03 07 07 0f 0f 00 00
+  ff ff ff ff ff ff 00 00 80 c0 e0 e0 f0 f0 00 00
+
+( Runtime buffers. 256 pairs per list. 256 half-moves of history. )
+@board $80
+@trial $8
+@root-undo $8
+@legal $200
+@node-lists $800
+@frames $40
+@history $800

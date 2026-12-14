@@ -1,0 +1,441 @@
+( Gambit COMX-35 runner for UxnFenster. Requires the original GAMBIT.comx. )
+( Assemble: ./uxn-fenster uxntal/drifblim.rom gambit.tal.txt gambit.rom )
+( Run from the directory containing GAMBIT.comx: ./uxn-fenster -2x gambit.rom )
+( Guest code and RAM retain their RCA 1802 addresses. The character RAM )
+( behind COMX's f400 window lives at b000. )
+
+|08 @System/r $2 &g $2 &b $2 &debug $1 &halt $1
+|18 @Console/write $1 &error $1
+|20 @Screen/vector $2 &width $2 &height $2 &auto $1
+|28 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|38 @Audio/adsr $2 &addr $2 &length $2 &volume $1 &pitch $1
+|80 @Controller/vector $2 &buttons $1 &key $1
+|a2 @File/result $2
+|a8 &name $2 &length $2 &read $2
+
+|00
+@regs $20
+@guest-d $1
+@guest-df $1
+@p $1
+@x $1
+@op $1
+@reg $1
+@phase $1
+@waiting $1
+@key-read $1
+@key-write $1
+@arrows $1
+@repeat $1
+@enabled $1
+@dirty $1
+@char-mode $1
+@char-cell $1
+@board-page $1
+@col $1
+@row $1
+@cell $1
+@tile $8
+
+%R2 { .regs #04 ADD }
+%R3 { .regs #06 ADD }
+
+|0100
+@boot ( -- )
+	#00 ;keys ;keys/end clear
+	#00 #8000 #b400 clear
+	#00 #f800 #fbc0 clear
+	#00 #0000 #0100 clear
+	( Entry point at file offset 010f must land at guest address 4500. )
+	;filename .File/name DEO2
+	#3b2d .File/length DEO2
+	#43f1 .File/read DEO2
+	.File/result DEI2 #3b2c NEQ2 ?load-error
+	#43f1 LDA2 #0243 NEQ2 ?load-error
+	#43f3 LDA2 #4f4d NEQ2 ?load-error
+	#43f5 LDA #58 NEQ ?load-error
+	#4500 LDA2 #e281 NEQ2 ?load-error
+	#4500 R3 STZ2
+	#aff0 R2 STZ2
+	R3 .p STZ R2 .x STZ
+	#00f0 .Screen/width DEO2
+	#00c0 .Screen/height DEO2
+	#0e2e .System/r DEO2
+	#0e67 .System/g DEO2
+	#1e95 .System/b DEO2
+	#00 .Screen/auto DEO
+	;wave .Audio/addr DEO2
+	#0100 .Audio/length DEO2
+	;on-key .Controller/vector DEO2
+	;on-frame .Screen/vector DEO2
+	BRK
+
+@clear ( byte first* end* -- )
+	STH2
+	&loop
+		STH2 DUP STH2kr STA INC2r STH2r
+		DUP2 STH2kr NEQ2 ?&loop
+	POP2 POP POP2r JMP2r
+
+@load-error ( -- )
+	;load-message print-error
+	#810f DEO BRK
+
+@print-error ( string* -- )
+	&next LDAk DUP ?{ POP POP2 JMP2r }
+	.Console/error DEO INC2 !&next
+
+@on-key ( -- )
+	.Controller/key DEI
+	DUP #00 EQU ?&done
+	DUP #1b EQU ?{ DUP #0a EQU OVR #0d EQU ORA ?{ enqueue BRK }
+		POP #80 enqueue BRK }
+	POP #81 enqueue BRK
+	&done POP BRK
+
+@poll-arrows ( -- )
+	.Controller/buttons DEI #f0 AND
+	DUP .arrows LDZ EQU ?&same
+	DUP .arrows STZ
+	#0a .repeat STZ !&emit
+	&same
+	DUP ?{ POP JMP2r }
+	.repeat LDZ #01 SUB DUP .repeat STZ
+	?{ #03 .repeat STZ !&emit }
+	POP JMP2r
+	&emit
+	DUP #10 AND ?{ DUP #20 AND ?{ DUP #40 AND ?{
+		#80 AND ?{ JMP2r } #83 !enqueue }
+		POP #84 !enqueue }
+		POP #85 !enqueue }
+	POP #82 !enqueue
+
+@enqueue ( key -- )
+	.key-write LDZ INC #0f AND DUP .key-read LDZ EQU
+	?{ STH .key-write LDZ #00 SWP ;keys ADD2 STA STHr .key-write STZ JMP2r }
+	POP2 JMP2r
+
+@dequeue ( -- key )
+	.key-read LDZ DUP INC #0f AND .key-read STZ
+	#00 SWP ;keys ADD2 LDA JMP2r
+
+@on-frame ( -- )
+	poll-arrows
+	( One display and one blanking slice per frame. An EF1 wait can yield. )
+	#01 .phase STZ #0800 run
+	.System/halt DEI ?&done
+	#00 .phase STZ #6000 run
+	.enabled LDZ .dirty LDZ AND ?{ BRK }
+	paint
+	&done BRK
+
+@run ( budget* -- )
+	#00 .waiting STZ
+	&loop
+		step
+		#0001 SUB2 DUP2 ORA #00 NEQ .waiting LDZ #00 EQU AND ?&loop
+	POP2 JMP2r
+
+( RCA 1802 interpreter. p, x and reg hold zero-page addresses of Rn. )
+@step ( -- )
+	fetch DUP .op STZ
+	DUP #0f AND #10 SFT .regs ADD .reg STZ
+	#04 SFT ;major !lookup
+
+@fetch ( -- byte )
+	.p LDZ !read-next
+
+@read-next ( register -- byte )
+	advance !mem-read
+
+@advance ( register -- old-address* )
+	DUP STH LDZ2 INC2k STHr STZ2 JMP2r
+
+@mem-read ( address* -- byte )
+	OVR #f4 EQU .char-mode LDZ AND ?{ LDA JMP2r }
+	char-address LDA JMP2r
+
+@mem-write ( byte address* -- )
+	OVR #f4 EQU .char-mode LDZ AND ?&char
+	DUP2 #8000 LTH2 ?&ignore
+	DUP2 #b000 LTH2 ?&store
+	DUP2 #f800 LTH2 ?&ignore
+	DUP2 #fbc0 LTH2 ?{ !&ignore }
+	#01 .dirty STZ
+	&store STA JMP2r
+	&char char-address STA #01 .dirty STZ JMP2r
+	&ignore POP2 POP JMP2r
+
+@char-address ( aperture* -- char-address* )
+	NIP #07 AND #00 SWP
+	.char-cell LDZ #00 SWP #30 SFT2 ADD2 #b000 ADD2 JMP2r
+
+@mem-x ( -- byte )
+	.x LDZ LDZ2 !mem-read
+
+@store-x ( byte -- )
+	.x LDZ LDZ2 !mem-write
+
+@lookup ( index table* -- )
+	ROT #00 SWP #10 SFT2 ADD2 LDA2 JMP2
+
+@major
+	=load-r =inc-r =dec-r =short =lda-r =store-r =io =control
+	=low-r =high-r =put-low =put-high =long =select-p =select-x =alu
+
+@load-r
+	.op LDZ ?{ !unsupported }
+	.reg LDZ LDZ2 mem-read !set-acc
+@inc-r
+	.reg LDZ advance POP2 JMP2r
+@dec-r
+	.reg LDZ DUP STH LDZ2 #0001 SUB2 STHr STZ2 JMP2r
+@lda-r
+	.reg LDZ read-next !set-acc
+@store-r
+	.guest-d LDZ .reg LDZ LDZ2 !mem-write
+@low-r
+	.reg LDZ INC LDZ !set-acc
+@high-r
+	.reg LDZ LDZ !set-acc
+@put-low
+	.guest-d LDZ .reg LDZ INC STZ JMP2r
+@put-high
+	.guest-d LDZ .reg LDZ STZ JMP2r
+@select-p
+	.reg LDZ .p STZ JMP2r
+@select-x
+	.reg LDZ .x STZ JMP2r
+@set-acc ( byte -- )
+	.guest-d STZ JMP2r
+
+@short ( -- )
+	.op LDZ #07 AND ;short-tests !lookup
+
+@short-tests
+	=short-always =unsupported =short-z =unsupported
+	=short-ef1 =short-ef2 =short-ef3 =unsupported
+@short-always
+	#01 !short-branch
+@short-z
+	.guest-d LDZ #00 EQU !short-branch
+@short-ef1
+	.phase LDZ !short-branch
+@short-ef2
+	#00 !short-branch
+@short-ef3
+	.key-read LDZ .key-write LDZ NEQ !short-branch
+
+@short-branch ( test -- )
+	.op LDZ #03 SFT #01 AND EOR
+	?{ fetch POP JMP2r }
+	( Branch stays inside the page containing the operand. )
+	.p LDZ LDZ2 DUP2 STH2 LDA
+	.p LDZ INC STZ
+	STH2r #0001 SUB2 .p LDZ LDZ2 EQU2
+	?{ JMP2r }
+	( A self-branch in the video wait loop can yield this slice. )
+	.op LDZ #34 EQU .op LDZ #3c EQU ORA .waiting STZ JMP2r
+
+@long
+	.op LDZ #0f AND ;long-tests !lookup
+@long-tests
+	=long-always =unsupported =long-z =long-df
+	=unsupported =unsupported =unsupported =unsupported
+	=unsupported =unsupported =long-nz =long-ndf
+	=unsupported =unsupported =unsupported =unsupported
+@long-always
+	#01 !long-branch
+@long-z
+	.guest-d LDZ #00 EQU !long-branch
+@long-nz
+	.guest-d LDZ #00 NEQ !long-branch
+@long-df
+	.guest-df LDZ !long-branch
+@long-ndf
+	.guest-df LDZ #00 EQU !long-branch
+@long-branch ( take -- )
+	fetch fetch ROT ?{ POP2 JMP2r }
+	.p LDZ STZ2 JMP2r
+
+@control
+	.op LDZ #0f AND ;control-table !lookup
+@control-table
+	=guest-exit =disable =ldxa =stxd =alu-adc =alu-sdb =shrc =smb
+	=unsupported =unsupported =unsupported =unsupported =alu-adci =sdbi =shlc =smbi
+@guest-exit
+	#01 .waiting STZ #800f DEO JMP2r
+@disable
+	.x LDZ read-next DUP #0f AND #10 SFT .regs ADD .p STZ
+	#04 SFT #10 SFT .regs ADD .x STZ JMP2r
+@ldxa
+	.x LDZ read-next !set-acc
+@stxd
+	.x LDZ LDZ2 DUP2 #0001 SUB2 .x LDZ STZ2
+	.guest-d LDZ ROT ROT !mem-write
+
+@alu
+	.op LDZ #0f AND ;alu-table !lookup
+@alu-table
+	=alu-ldx =alu-or =alu-and =alu-xor =alu-add =alu-sd =alu-shr =alu-sm
+	=alu-ldi =ori =ani =xri =adi =alu-sdi =alu-shl =smi
+@alu-ldx mem-x !set-acc
+@alu-ldi fetch !set-acc
+@alu-or mem-x !ori/op
+@ori fetch &op .guest-d LDZ ORA !set-acc
+@alu-and mem-x !ani/op
+@ani fetch &op .guest-d LDZ AND !set-acc
+@alu-xor mem-x !xri/op
+@xri fetch &op .guest-d LDZ EOR !set-acc
+
+@alu-add mem-x !adi/op
+@adi fetch &op #00 SWP .guest-d LDZ #00 SWP ADD2 !set-add
+@alu-adc mem-x !alu-adci/op
+@alu-adci fetch &op
+	#00 SWP .guest-d LDZ #00 SWP ADD2 #00 .guest-df LDZ ADD2 !set-add
+@set-add ( sum* -- )
+	.guest-d STZ .guest-df STZ JMP2r
+
+@alu-sd mem-x !alu-sdi/op
+@alu-sdi fetch &op #00 SWP #00 .guest-d LDZ SUB2 !set-sub
+@alu-sm mem-x !smi/op
+@smi fetch &op #00 SWP #00 .guest-d LDZ SWP2 SUB2 !set-sub
+@alu-sdb mem-x !sdbi/op
+@sdbi fetch &op #00 SWP #00 .guest-d LDZ SUB2 !borrow
+@smb mem-x !smbi/op
+@smbi fetch &op #00 SWP #00 .guest-d LDZ SWP2 SUB2 !borrow
+@borrow ( difference* -- )
+	#00 .guest-df LDZ ADD2 #0001 SUB2
+@set-sub ( difference* -- )
+	.guest-d STZ #00 EQU .guest-df STZ JMP2r
+
+@alu-shr .guest-d LDZ DUP #01 AND .guest-df STZ #01 SFT !set-acc
+@alu-shl .guest-d LDZ DUP #07 SFT .guest-df STZ #10 SFT !set-acc
+@shrc .guest-df LDZ #70 SFT STH .guest-d LDZ DUP #01 AND .guest-df STZ #01 SFT STHr ORA !set-acc
+@shlc .guest-df LDZ STH .guest-d LDZ DUP #07 SFT .guest-df STZ #10 SFT STHr ORA !set-acc
+
+@io
+	.op LDZ #0f AND ;io-table !lookup
+@io-table
+	=irx =unsupported =unsupported =out-video =out-tone =out-mode =out-char =discard-out
+	=unsupported =unsupported =unsupported =in-key =unsupported =unsupported =unsupported =unsupported
+@irx
+	.x LDZ advance POP2 JMP2r
+@out-next
+	.x LDZ !read-next
+@out-video
+	out-next #10 AND #00 EQU .enabled STZ #01 .dirty STZ JMP2r
+( CDP1869 registers 4-7 latch the address bus, rather than the data bus. )
+@out-tone
+	.x LDZ advance !play-tone
+@out-mode
+	.x LDZ advance NIP #01 AND .char-mode STZ JMP2r
+@out-char
+	.x LDZ advance NIP #00 SWP #f800 ADD2 LDA #7f AND .char-cell STZ JMP2r
+@discard-out
+	.x LDZ advance POP2 JMP2r
+@in-key
+	dequeue DUP .guest-d STZ !store-x
+
+@play-tone ( divider control -- )
+	DUP #80 AND ?{
+		#0f AND DUP #40 SFT ORA .Audio/volume DEO
+		#7f AND #00 SWP ;pitches ADD2 LDA .Audio/pitch DEO JMP2r }
+	POP2 #00 .Audio/volume DEO #ff .Audio/pitch DEO JMP2r
+
+@unsupported ( -- )
+	;opcode-message print-error
+	.op LDZ hex-byte #0a .Console/error DEO
+	#01 .waiting STZ #820f DEO JMP2r
+
+@hex-byte ( byte -- )
+	DUP #04 SFT hex-digit #0f AND
+@hex-digit ( nibble -- )
+	#00 SWP ;hex ADD2 LDA .Console/error DEO JMP2r
+
+( Render the existing COMX character page at six pixels per character. )
+@paint ( -- )
+	#00 .dirty STZ
+	#f820 LDA #7f AND #20 NEQ .board-page STZ ( game panel at row 0, col 32 )
+	#00 .row STZ
+	#f800
+	&line
+		#00 .col STZ
+		#00 .row LDZ #30 SFT2 .Screen/y DEO2
+		&next
+			LDAk draw-cell
+			INC2 .col LDZ INC DUP .col STZ #28 LTH ?&next
+		.row LDZ INC DUP .row STZ #18 LTH ?&line
+	POP2 JMP2r
+
+@draw-cell ( code -- )
+	DUP .cell STZ
+	#00 .col LDZ #0006 MUL2 .Screen/x DEO2
+	DUP #7f EQU ?&last-move
+	#7f AND #00 SWP #30 SFT2 #b000 ADD2
+	( Cell glyph bytes have two color bits followed by the six pixels. )
+	normalize
+	.tile #00 SWP .Screen/addr DEO2
+	.cell LDZ #7f AND DUP #7c LTH ?{ #7c SUB #00 SWP ;frames ADD2 LDA .Screen/sprite DEO JMP2r }
+	DUP #01 LTH ?&text
+	DUP #1f GTH ?{ POP #01 !&piece }
+	DUP #5c LTH ?&text
+	DUP #7b GTH ?{ POP #03 !&piece }
+	POP #03 .Screen/sprite DEO JMP2r
+	&text
+		POP
+		.cell LDZ #a2 LTH ?&white
+		.cell LDZ #ab GTH ?&white
+		#03 .Screen/sprite DEO JMP2r
+	&white #01 .Screen/sprite DEO JMP2r
+	&piece ( blend -- )
+		.col LDZ #20 LTH .board-page LDZ AND ?{ .Screen/sprite DEO JMP2r }
+		.col LDZ #02 SFT .row LDZ #03 DIV EOR #01 AND
+		?{ .Screen/sprite DEO JMP2r }
+		#08 ADD .Screen/sprite DEO JMP2r
+	&last-move
+		POP ;last-mark .Screen/addr DEO2 #09 .Screen/sprite DEO JMP2r
+
+@normalize ( char-ram* -- )
+	.tile STH
+	&row
+		LDAk #20 SFT STHkr STZ INC2
+		INCr STHkr .tile #08 ADD NEQ ?&row
+	POP2 POPr JMP2r
+
+@frames [ 02 01 03 02 ]
+@last-mark [ 00 30 30 00 00 30 30 00 ]
+@hex "0123456789abcdef
+@filename "GAMBIT.comx 00
+@load-message "Place 20 "the 20 "original 20 "GAMBIT.comx 20 "in 20 "the 20 "working 20 "directory. 0a 00
+@opcode-message "Unsupported 20 "1802 20 "opcode: 20 00
+@keys $10 &end
+
+( Approximate COMX divider frequencies as Varvara MIDI pitches. )
+@pitches
+	6b 6b 6b 69 65 62 5f 5d 5b 59 57 56 54 53 52 51
+	50 4f 4e 4d 4c 4b 4b 4a 49 48 48 47 47 46 45 45
+	44 44 43 43 42 42 41 41 41 40 40 3f 3f 3f 3e 3e
+	3e 3d 3d 3c 3c 3c 3c 3b 3b 3b 3a 3a 3a 39 39 39
+	39 38 38 38 38 37 37 37 37 36 36 36 36 35 35 35
+	35 35 34 34 34 34 34 33 33 33 33 33 32 32 32 32
+	32 32 31 31 31 31 31 30 30 30 30 30 30 30 2f 2f
+	2f 2f 2f 2f 2e 2e 2e 2e 2e 2e 2e 2d 2d 2d 2d 2d
+
+@wave
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
+	d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0 d0
