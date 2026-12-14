@@ -7,7 +7,7 @@ Build uxn-fenster using README.txt if needed. Assemble the server:
 
 With the host graphical display available, start this listener:
 
-    socat TCP4-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork EXEC:"./uxn-fenster -1x x11.rom",pipes
+    socat TCP4-LISTEN:6001,bind=127.0.0.1,reuseaddr,fork,nodelay EXEC:"./uxn-fenster -1x x11.rom",pipes
 
 From another shell, connect a client to X display :1:
 

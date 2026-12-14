@@ -74,7 +74,7 @@ static void fenster_draw_rect(id v, SEL s, CGRect r) {
   struct fenster *f = (struct fenster *)objc_getAssociatedObject(v, "fenster");
   CGContextRef context =
       msg(CGContextRef, msg(id, cls("NSGraphicsContext"), "currentContext"),
-          "graphicsPort");
+          "CGContext");
   CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
   CGDataProviderRef provider = CGDataProviderCreateWithData(
       NULL, f->buf, f->width * f->height * 4, NULL);
@@ -108,8 +108,12 @@ FENSTER_API int fenster_open(struct fenster *f) {
   objc_registerClassPair(windelegate);
   msg1(void, f->wnd, "setDelegate:", id,
        msg(id, msg(id, (id)windelegate, "alloc"), "init"));
-  Class c = objc_allocateClassPair((Class)cls("NSView"), "FensterView", 0);
-  class_addMethod(c, sel_getUid("drawRect:"), (IMP)fenster_draw_rect, "i@:@@");
+  Class view_class = (Class)cls("NSView");
+  Class c = objc_allocateClassPair(view_class, "FensterView", 0);
+  SEL draw_rect = sel_getUid("drawRect:");
+  Method inherited_draw = class_getInstanceMethod(view_class, draw_rect);
+  class_addMethod(c, draw_rect, (IMP)fenster_draw_rect,
+                  method_getTypeEncoding(inherited_draw));
   objc_registerClassPair(c);
 
   id v = msg(id, msg(id, (id)c, "alloc"), "init");
@@ -134,6 +138,8 @@ static const uint8_t FENSTER_KEYCODES[128] = {65,83,68,70,72,71,90,88,67,86,0,66
 // clang-format on
 FENSTER_API int fenster_loop(struct fenster *f) {
   msg1(void, msg(id, f->wnd, "contentView"), "setNeedsDisplay:", BOOL, YES);
+  /* The emulator pumps AppKit manually, including frames with no input. */
+  msg(void, f->wnd, "displayIfNeeded");
   id ev = msg4(id, NSApp,
                "nextEventMatchingMask:untilDate:inMode:dequeue:", NSUInteger,
                NSUIntegerMax, id, NULL, id, NSDefaultRunLoopMode, BOOL, YES);
