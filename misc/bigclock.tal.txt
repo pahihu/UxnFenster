@@ -1,0 +1,84 @@
+( Bigclock for UxnFenster )
+( 5-by-7 digit patterns from pahihu/ips bigclock.ips )
+( Each bit becomes an 8-by-8 tile in a 416-by-104 window. )
+
+|08 @System/r $2 &g $2 &b $2
+|20 @Screen/vector $2 &width $2 &height $2 &auto $1
+|28 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|c4 @DateTime/hour $1 &minute $1 &second $1
+
+|00
+@last-second $1
+@digit-x $2
+
+|0100
+@on-reset ( -- )
+	#01a0 .Screen/width DEO2
+	#0068 .Screen/height DEO2
+	#1f00 .System/r DEO2
+	#2b00 .System/g DEO2
+	#3500 .System/b DEO2
+	#00 .Screen/auto DEO
+	#0088 draw-colon
+	#0110 draw-colon
+	#01 .Screen/auto DEO ( advance x by one tile after each sprite )
+	#ff .last-second STZ ( force the first frame to draw )
+	;on-frame .Screen/vector DEO2
+	BRK
+
+@on-frame ( -- )
+	.DateTime/second DEI DUP .last-second LDZ EQU ?&unchanged
+	DUP .last-second STZ
+	.DateTime/hour DEI #0018 draw-pair
+	.DateTime/minute DEI #00a0 draw-pair
+	#0128 draw-pair
+	BRK
+	&unchanged POP BRK
+
+@draw-pair ( value x* -- )
+	STH2
+	DUP #0a DIV ( value tens )
+	DUP #0a MUL ROT SWP SUB ( tens ones )
+	SWP STH2kr draw-digit
+	STH2r #0038 ADD2 draw-digit
+	JMP2r
+
+@draw-digit ( digit x* -- )
+	.digit-x STZ2
+	#00 SWP #30 SFT2 ;digits ADD2 #00
+	&row ( glyph-row* row )
+		DUP #00 SWP #30 SFT2 #0018 ADD2 .Screen/y DEO2
+		.digit-x LDZ2 .Screen/x DEO2
+		STH LDAk #05
+		&column ( glyph-row* bits columns-left )
+			OVR #10 AND #01 SFT ( bit 4 selects tile offset 0 or 8 )
+			#00 SWP ;tiles ADD2 .Screen/addr DEO2
+			#01 .Screen/sprite DEO
+			SWP #10 SFT SWP #01 SUB DUP ?&column
+		POP2 INC2 STHr INC DUP #07 LTH ?&row
+	POP POP2 JMP2r
+
+@draw-colon ( x* -- )
+	.Screen/x DEO2
+	;tiles #0008 ADD2 .Screen/addr DEO2
+	#0028 .Screen/y DEO2
+	#01 .Screen/sprite DEO
+	#0038 .Screen/y DEO2
+	#01 .Screen/sprite DEO
+	JMP2r
+
+@tiles
+	0000 0000 0000 0000 ( background )
+	ffff ffff ffff ffff ( digit )
+
+@digits ( one byte per row, eight bytes per digit )
+	0e 11 11 11 11 11 0e 00 ( 0 )
+	04 0c 14 04 04 04 0e 00 ( 1 )
+	0e 11 02 04 08 10 1f 00 ( 2 )
+	0e 11 01 0e 01 11 0e 00 ( 3 )
+	02 06 0a 12 1f 02 02 00 ( 4 )
+	1f 10 10 1e 01 11 0e 00 ( 5 )
+	02 04 08 1e 11 11 0e 00 ( 6 )
+	1f 11 01 02 02 04 04 00 ( 7 )
+	0e 11 11 0e 11 11 0e 00 ( 8 )
+	0e 11 11 0f 01 02 04 00 ( 9 )
