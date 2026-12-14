@@ -903,27 +903,78 @@ BRK
 
 @alloc-color ( -- )
     #0004 RID #0003 NEQ2 ?&invalid
-    #000a R16 #8000 LTH2 ?{ #01 !&reply } #00
-    &reply
-        DUP .color STZ
-        #0000 reply-type #00 SWP #0010 PID
-        .color LDZ DUP #10 SFT ORA #00 SWP
-        .color LDZ ?{ POP2 #0000 !&rgb } POP2 #ffff
-        &rgb DUP2 #0008 P16 DUP2 #000a P16 #000c P16 !send-reply
+    ( Rank RGB by weighted brightness: red + twice green + blue. )
+    #0008 R16 #08 SFT2 #000a R16 #07 SFT2 ADD2 #000c R16 #08 SFT2 ADD2
+    #0200 LTH2 #00 EQU .color STZ
+    #0000 reply-type #00 .color LDZ #0010 PID
+    screen-gray DUP2 #0008 P16 DUP2 #000a P16 #000c P16 !send-reply
     &invalid #0c #0004 RID !error
+
+@screen-gray ( -- value* )
+    #0000 #00 .color LDZ SUB2 JMP2r
 
 @named-color ( -- )
     #0004 RID #0003 NEQ2 ?alloc-color/invalid
-    #000c R8 DUP #77 EQU SWP #57 EQU ORA .color STZ
+    #0008 R16 DUP2 .w STZ2 pad4 #000c ADD2 .have LDZ2 NEQ2 ?bad-length
+    named-intensity DUP #80 LTH #00 EQU .color STZ DUP .temp-a STZ2
     #0000 reply-type
     .op LDZ #55 EQU ?&allocate
     #0008 !&fields
     &allocate #00 .color LDZ #0008 PID #000c
-    &fields .i STZ2
-    .color LDZ ?{ #0000 !&values } #ffff
-    &values
-        DUP2 .i LDZ2 P16 .i LDZ2 INC2 INC2 DUP2 .i STZ2 #0018 LTH2 ?&values
-    POP2 !send-reply
+    &fields
+        .i STZ2
+        .temp-a LDZ2 rgb-fields
+        screen-gray rgb-fields !send-reply
+
+@rgb-fields ( value* -- )
+    DUP2 .i LDZ2 P16 DUP2 .i LDZ2 INC2 INC2 P16
+    .i LDZ2 #0004 ADD2 P16
+    .i LDZ2 #0006 ADD2 .i STZ2 JMP2r
+
+@named-intensity ( -- byte )
+    .w LDZ2 ORA ?{ #00 JMP2r }
+    .w LDZ2 #0004 LTH2 ?&table
+    #000c R8 #20 ORA #67 EQU #000d R8 #20 ORA #72 EQU AND
+    #000e R8 #20 ORA DUP #61 EQU SWP #65 EQU ORA AND
+    #000f R8 #20 ORA #79 EQU AND ?&gray
+    &table
+        ;gray-names
+        &entry
+            LDAk DUP ?{ POP POP2 !&fallback }
+            #00 SWP .w LDZ2 EQU2 ?{ !&next }
+            DUP2 INC2 .j STZ2
+            #000c .k STZ2
+            &compare
+                .k LDZ2 R8 #20 ORA .j LDZ2 LDA NEQ ?&next
+                .j LDZ2 INC2 .j STZ2
+                .k LDZ2 INC2 DUP2 .k STZ2 .w LDZ2 #000c ADD2 LTH2 ?&compare
+            POP2 .j LDZ2 LDA JMP2r
+        &next LDAk #00 SWP INC2 INC2 ADD2 !&entry
+    &gray
+        .w LDZ2 #0004 EQU2 ?&plain
+        .w LDZ2 #0007 GTH2 ?&fallback
+        #0000 #0010 .i STZ2
+        &number
+            .i LDZ2 R8 #30 SUB DUP #09 GTH ?&bad-digit
+            #00 SWP SWP2 #000a MUL2 ADD2
+            .i LDZ2 INC2 DUP2 .i STZ2 .w LDZ2 #000c ADD2 LTH2 ?&number
+        DUP2 #0064 GTH2 ?&bad-percent
+        #00ff MUL2 #0032 ADD2 #0064 DIV2 NIP JMP2r
+    &bad-digit POP
+    &bad-percent POP2
+    &fallback
+        ( Retain the previous approximation for other names. )
+        #000c R8 #20 ORA #77 EQU #00 SWP SUB JMP2r
+    &plain #be JMP2r
+
+@gray-names
+    05 "black 00
+    05 "white ff
+    08 "darkgray a9 08 "darkgrey a9
+    09 "dark 20 "gray a9 09 "dark 20 "grey a9
+    09 "lightgray d3 09 "lightgrey d3
+    0a "light 20 "gray d3 0a "light 20 "grey d3
+    00
 
 @intern-atom ( -- )
     #0004 R16 DUP2 #001f within ?{ POP2 !bad-value }
@@ -1076,6 +1127,7 @@ BRK
     &event
         clear-reply #0e #0000 P8 #0008 RID #0004 PID #3e #000a P8 !send-reply
 
+( Sixteen property records: 12-byte header, 180-byte payload. )
 @find-property ( -- ptr* )
     #0008 RID .temp-c STZ2
     ;properties
@@ -1083,7 +1135,7 @@ BRK
         DUP2 ;properties/end LTH2 ?{ POP2 #0000 JMP2r }
         LDA2k #0000 D16 EQU2 STH
         DUP2 INC2 INC2 LDA2 .temp-c LDZ2 EQU2 STHr AND ?&found
-        #0080 ADD2 !&loop
+        #00c0 ADD2 !&loop
     &found JMP2r
 
 @change-property ( -- )
@@ -1091,16 +1143,16 @@ BRK
     #0001 R8 ?bad-match
     #0010 R8 DUP #08 EQU OVR #10 EQU ORA OVR #20 EQU ORA ?{ POP !bad-value }
     DUP .format STZ #03 SFT #00 SWP
-    #0014 RID DUP2 #0074 GTH2 ?&large
+    #0014 RID DUP2 #00b4 GTH2 ?&large
     MUL2 DUP2 .w STZ2
-    DUP2 #0074 GTH2 ?&size
+    DUP2 #00b4 GTH2 ?&size
     pad4 #0018 ADD2 .have LDZ2 NEQ2 ?bad-length
     find-property DUP2 ORA ?&store
     POP2 ;properties
     &free
         DUP2 ;properties/end LTH2 ?{ POP2 !bad-alloc }
         LDA2k ORA ?{ !&store }
-        #0080 ADD2 !&free
+        #00c0 ADD2 !&free
     &store
         .prop STZ2
         #0000 D16 .prop LDZ2 STA2
@@ -1132,10 +1184,10 @@ BRK
         #0000 reply-type .temp-a LDZ2 #0008 PID .w LDZ2 #000c PID
         .prop LDZ2 #0008 ADD2 LDA #0001 P8 !send-reply
     &request
-        #0010 RID DUP2 #001d GTH2 ?&offset
+        #0010 RID DUP2 #002d GTH2 ?&offset
         #20 SFT2 DUP2 .temp-b STZ2 .w LDZ2 GTH2 ?bad-value
         .w LDZ2 .temp-b LDZ2 SUB2 .w STZ2
-        #0014 RID DUP2 #001d GTH2 ?{ #20 SFT2 !&limit } POP2 #0074
+        #0014 RID DUP2 #002d GTH2 ?{ #20 SFT2 !&limit } POP2 #00b4
         &limit .w LDZ2 min2 .h STZ2
         .h LDZ2 pad4 #02 SFT2 reply-type
         .prop LDZ2 #0008 ADD2 LDA DUP #0001 P8 #03 SFT #00 SWP
@@ -1156,12 +1208,12 @@ BRK
     &loop
         DUP2 ;properties/end LTH2 ?{ POP2 !&header }
         LDA2k #0000 D16 EQU2 ?&found
-        #0080 ADD2 !&loop
+        #00c0 ADD2 !&loop
     &found
         DUP2 INC2 INC2 LDA2 .i LDZ2 #20 SFT2 ;extra ADD2
         DUP2 #0000 SWP2 STA2 DUP2 INC2 INC2 #0000 SWP2 STA2 put-id
         .i LDZ2 INC2 .i STZ2
-        #0080 ADD2 !&loop
+        #00c0 ADD2 !&loop
     &header
         .i LDZ2 reply-type .i LDZ2 #0008 P16 send-reply
         ;extra .i LDZ2 #20 SFT2 !send-bytes
@@ -1172,7 +1224,7 @@ BRK
         DUP2 ;properties/end LTH2 ?{ POP2 JMP2r }
         LDA2k #0000 D16 EQU2 ?{ !&next }
         DUP2 #0000 SWP2 STA2
-        &next #0080 ADD2 !&loop
+        &next #00c0 ADD2 !&loop
 
 @set-clip ( -- )
     .have LDZ2 NIP #07 AND #04 NEQ ?bad-length
@@ -1515,4 +1567,4 @@ BRK
 @user-atoms $0200
 @extra $0040
 @reply $0040 &end
-@properties $0800 &end
+@properties $0c00 &end

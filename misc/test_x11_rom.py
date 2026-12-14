@@ -130,6 +130,32 @@ def exercise(executable, rom, order, marker):
             assert response()[1] == b"TEST"
             assert response()[1] == b"abc\0"
 
+            # Xt stores argv in WM_COMMAND, including any Xrm and color options.
+            data = bytes(range(180))
+            send(
+                request(18, 0, pack("IIIBxxxI", WINDOW, atom, 31, 8, len(data)) + data)
+                + request(20, 0, pack("IIIII", WINDOW, atom, 31, 0, 60))
+                + request(20, 0, pack("IIIII", WINDOW, atom, 31, 30, 60))
+            )
+            assert response()[1] == data
+            assert response()[1] == data[120:]
+
+            def named(opcode, name):
+                return request(opcode, 0, pack("IHxx", 3, len(name))
+                               + name + bytes(-len(name) % 4))
+
+            # A gray background must survive color lookup on a 1-bit visual.
+            send(named(85, b"gray85") + named(92, b"Grey30") + named(85, b"gray100")
+                 + request(84, 0, pack("IHHHxx", 3, 0xd9d9, 0xd9d9, 0xd9d9)))
+            rgb, _ = response()
+            assert unpack("IHHHHHH", rgb, 8) == (1, 0xd9d9, 0xd9d9, 0xd9d9, 0xffff, 0xffff, 0xffff)
+            rgb, _ = response()
+            assert unpack("HHHHHH", rgb, 8) == (0x4d4d, 0x4d4d, 0x4d4d, 0, 0, 0)
+            rgb, _ = response()
+            assert unpack("I", rgb, 8) == (1,)
+            rgb, _ = response()
+            assert unpack("I", rgb, 16) == (1,)
+
             send(
                 request(45, 0, pack("IHxx", FONT, 5) + b"fixed\0\0\0")
                 + request(47, 0, pack("I", FONT))
